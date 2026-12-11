@@ -172,3 +172,22 @@ def test_exploratory_lanes_load_only_with_flag(tmp_path):
     (dst / "features.yaml").write_text("exploratory_lanes: true\n")
     cfg = load_config(dst)
     assert cfg.lanes.lanes["ai_systems"].exploratory is True
+
+
+def test_strategy_overlay_switches_lane_policy(tmp_path):
+    dst = tmp_path / "cfg"
+    shutil.copytree(ROOT / "examples" / "config", dst)
+    (dst / "strategy").mkdir()
+    (dst / "strategy" / "embroidery.yaml").write_text(
+        "active: c\noptions:\n  current: {min_fixed: 15}\n  c: {disabled: true}\n")
+    assert load_config(dst).policy.for_lane("embroidery").disabled is True
+    (dst / "strategy" / "embroidery.yaml").write_text("active: current\noptions:\n  current: {min_fixed: 15}\n")
+    lp = load_config(dst).policy.for_lane("embroidery")
+    assert lp.min_fixed == 15 and not lp.disabled
+
+
+def test_identifiers_are_not_contacts_but_phones_are():
+    assert scan({"job": "2007213043033463849", "ts": "1733923456.000200", "key": "171.0001"}) == []
+    assert scan({"n": "+58 412 555 1234"}) == ["contact"]
+    assert scan({"n": "(305) 555-1234"}) == ["contact"]
+    assert scan({"n": "ping me at x.y@mail.com"}) == ["contact"]

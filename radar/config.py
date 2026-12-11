@@ -173,6 +173,8 @@ class LanePolicy(BaseModel):
     review_rate: float | None = None
     max_proposals: int | None = None     # above: reject unless capability fit is exceptional
     review_proposals: int | None = None
+    disabled: bool | None = None         # lane switched off by a strategy overlay: reject
+    monthly_cap: int | None = None       # max alerts per month in this lane (strategy overlay)
 
 
 class PolicyConfig(BaseModel):
@@ -221,6 +223,7 @@ def load_config(root: str | Path) -> Config:
     optional = {n: _load(root / f"{n}.yaml") for n in ("searches", "features", "policy")
                 if (root / f"{n}.yaml").exists()}
     cfg = Config(**data, **optional, root=root)
+    _apply_strategies(cfg, root / "strategy")
     exp = root / "lanes.exploratory.yaml"
     if cfg.features.exploratory_lanes and exp.exists():
         # strategic-expansion lanes only exist for the classifier when the flag is on,
@@ -232,6 +235,23 @@ def load_config(root: str | Path) -> Config:
                 else LaneConfig(**lane)
     _cross_check(cfg)
     return cfg
+
+
+def _apply_strategies(cfg: Config, folder: Path) -> None:
+    """``strategy/<lane>.yaml`` holds named options for an open commercial decision and the one
+    that is ``active``. The active option overrides that lane's policy, so switching strategy is a
+    one-line change and never touches lanes.yaml (legacy scoring is unaffected)."""
+    if not folder.is_dir():
+        return
+    for f in sorted(folder.glob("*.yaml")):
+        data = _load(f)
+        active = data.get("active")
+        opt = (data.get("options") or {}).get(active)
+        if opt is None:
+            raise ValueError(f"{f.name}: active option {active!r} not in options")
+        fields = {k: v for k, v in opt.items() if k in LanePolicy.model_fields}
+        merged = {**(cfg.policy.lanes[f.stem].model_dump() if f.stem in cfg.policy.lanes else {}), **fields}
+        cfg.policy.lanes[f.stem] = LanePolicy(**merged)
 
 
 def _cross_check(cfg: Config) -> None:
