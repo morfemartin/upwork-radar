@@ -22,7 +22,13 @@ _SECRET = re.compile(
     r"(hooks\.slack\.com/services/|xox[abprs]-[0-9A-Za-z-]+|gh[pousr]_[0-9A-Za-z]{20,}|"
     r"sk-[0-9A-Za-z]{20,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16})"
 )
-_CONTACT = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+|\+?\d[\d\s().-]{8,}\d|(?:wa\.me|t\.me|skype:)\S+", re.I)
+# phone numbers need phone formatting (+country code, or grouped with separators): bare digit runs
+# such as Upwork job ids or Slack message timestamps are identifiers, not contacts
+_CONTACT = re.compile(
+    r"[\w.+-]+@[\w-]+\.[a-z]{2,}"
+    r"|\+\d{1,3}[\s.-]?\(?\d{1,4}\)?(?:[\s.-]?\d{2,4}){2,4}"
+    r"|\(\d{3}\)\s?\d{3}[\s.-]\d{4}|(?<!\d)\d{3}[\s.-]\d{3}[\s.-]\d{4}(?!\d)"
+    r"|(?:wa\.me|t\.me|skype:)\S+", re.I)
 
 ORDER = {"S": 0, "P": 1, "X": 2}
 
