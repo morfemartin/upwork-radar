@@ -191,3 +191,13 @@ def test_identifiers_are_not_contacts_but_phones_are():
     assert scan({"n": "+58 412 555 1234"}) == ["contact"]
     assert scan({"n": "(305) 555-1234"}) == ["contact"]
     assert scan({"n": "ping me at x.y@mail.com"}) == ["contact"]
+
+
+def test_atomic_write_keeps_normal_file_mode(tmp_path):
+    import os
+    from radar.store import atomic_write
+    p = tmp_path / "x.json"
+    atomic_write(p, "{}")
+    umask = os.umask(0)
+    os.umask(umask)
+    assert (p.stat().st_mode & 0o777) == (0o666 & ~umask)
