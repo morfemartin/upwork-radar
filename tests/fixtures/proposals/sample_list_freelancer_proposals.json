@@ -1,0 +1,15 @@
+{
+  "status": "ok",
+  "note": "Synthetic fixture shaped like a saved list_freelancer_proposals response. Not real data.",
+  "proposals": [
+    {"id": "p1", "jobId": "9001", "status": "Accepted", "connectsBid": 16, "boosted": false, "viewedByClient": true,
+     "createdDateTime": "2026-11-20T10:00:00Z"},
+    {"id": "p2", "marketplaceJobPosting": {"id": "9002"}, "status": {"status": "Interview"}, "connectsBid": "24",
+     "boosted": true, "viewedByClient": true, "auditDetails": {"createdDateTime": {"rawValue": "2026-11-22T10:00:00Z"}}},
+    {"id": "p3", "jobId": "9003", "status": "Hired", "connectsBid": 12, "viewedByClient": "true",
+     "createdDateTime": "2026-12-02T10:00:00Z"},
+    {"id": "p4", "jobId": "9004", "status": "Declined", "connectsBid": 16, "createdDateTime": "2026-12-03T10:00:00Z"},
+    {"id": "p5", "status": "Withdrawn"},
+    {"noid": true}
+  ]
+}
