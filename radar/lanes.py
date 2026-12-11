@@ -17,7 +17,17 @@ def _pattern(term: str) -> re.Pattern:
     return re.compile(rf"(?<![a-z0-9]){body}(?:e?s)?(?![a-z0-9])", re.IGNORECASE)
 
 
+@lru_cache(maxsize=4096)
+def _first_token(term: str) -> str:
+    parts = [p for p in re.split(r"[\s\-]+", term.strip().lower()) if p]
+    return parts[0] if parts else ""
+
+
 def has(term: str, text: str) -> bool:
+    # cheap substring pre-check: a whole-word match needs its first token somewhere in the text
+    tok = _first_token(term)
+    if tok and tok not in text and tok not in text.lower():
+        return False
     return bool(_pattern(term).search(text))
 
 
