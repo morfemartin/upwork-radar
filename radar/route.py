@@ -17,16 +17,23 @@ def _strength(identity, lanes) -> float:
     return num / den if den else identity.default_strength
 
 
-def route(sj: ScoredJob, base_score: float, cfg: Config) -> None:
+def route(sj: ScoredJob, base_score: float, cfg: Config,
+          strengths: dict[str, tuple[float, str]] | None = None) -> None:
+    """``strengths`` (identity -> (strength, reason)) overrides the YAML lane_strength
+    for identities the professional model knows (capability_scoring flag)."""
     p = cfg.profiles
     w = cfg.weights
     options: list[IdentityOption] = []
     for ident in p.identities:
-        s = _strength(ident, sj.lanes)
+        if strengths and ident.id in strengths:
+            s, why = strengths[ident.id]
+        else:
+            s = _strength(ident, sj.lanes)
+            why = f"credibilidad {s:.2f} en {sj.primary_lane or '-'}"
         score = base_score * (p.identity_floor + (1 - p.identity_floor) * s)
         prob = 1 / (1 + math.exp(-(w.bias + w.slope * score / 100)))
         options.append(IdentityOption(identity=ident.id, score=round(score, 1), probability=round(prob, 4),
-                                      reason=f"credibilidad {s:.2f} en {sj.primary_lane or '-'}"))
+                                      reason=why))
     pref = {i.id: i.preference for i in p.identities}
     # best score wins; within 1 point the preferred identity wins
     options.sort(key=lambda o: (-round(o.score), pref[o.identity]))

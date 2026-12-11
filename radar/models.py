@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from .contracts import PolicyDecision
+
 
 class Client(BaseModel):
     country: str | None = None
@@ -93,6 +95,16 @@ class ScoredJob(BaseModel):
     mode: Literal["fast", "full"] = "fast"
     hook_suggestion: str | None = None
     passes: bool = False
+    # v2 intelligence (optional: absent in v1 scored.json, filled only when features are on)
+    policy: PolicyDecision | None = None
+    risk: float | None = None                    # Client Risk Index 0-1 (higher = riskier)
+    risk_reasons: list[str] = Field(default_factory=list)
+    client_fingerprint: str | None = None
+    client_intel: dict | None = None
+    capability: dict | None = None               # value, level, line, explanation, per_lane
+    commercial_potential: float | None = None
+    combo: dict | None = None                    # suggested member combination
+    portfolio_matches: list[dict] = Field(default_factory=list)
 
     @property
     def primary_lane(self) -> str | None:

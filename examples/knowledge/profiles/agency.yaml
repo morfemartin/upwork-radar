@@ -1,0 +1,10 @@
+agency: example_studio
+members: [alex, sam]
+level_weights: {validated: 1.0, demonstrated: 0.75, strategic: 0.4}
+combos:
+  - id: brand-to-store
+    members: [alex, sam]
+    lanes: [branding, web, techpack]
+    level: demonstrated
+    evidence: [brand-identity, apparel-techpack]
+    note: "identity, tech packs and store for one apparel brand"
