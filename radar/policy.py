@@ -32,6 +32,8 @@ def decide(sj: ScoredJob, cfg: Config, fit: float | None, exploratory: bool) -> 
 
     for k in sj.knockouts:                         # legacy knockouts stay hard rejects
         hit("reject", k)
+    if lp.disabled:
+        hit("reject", f"arista {lane} desactivada por la estrategia vigente")
 
     # --- commercial protection: floors
     if j.budget_fixed and j.budget_fixed > 1:

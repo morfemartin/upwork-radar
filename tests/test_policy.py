@@ -69,3 +69,9 @@ def test_exploratory_never_passes_and_is_capped():
         s.policy = decide(s, cfg, 0.8, True)
     cap_exploratory(batch, 2)
     assert [s.policy.verdict for s in batch] == ["review", "review", "reject", "reject"]
+
+
+def test_disabled_lane_rejects():
+    cfg = _cfg(version="t2", lanes={"motion_ui": {"disabled": True}})
+    d = decide(_sj(budget_fixed=5000), cfg, None, False)
+    assert d.verdict == "reject" and any("desactivada" in r for r in d.reasons)
