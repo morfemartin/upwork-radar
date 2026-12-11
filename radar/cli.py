@@ -294,5 +294,9 @@ def report(path: str = typer.Option("state/outcomes.csv", help="Outcomes CSV")) 
                    f"predicho {s['predicted']:.0%}  real {s['actual']:.0%}")
 
 
+from .commands import register_all  # noqa: E402  (plugins add their commands to `app`)
+
+register_all(app)
+
 if __name__ == "__main__":
     app()
