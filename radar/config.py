@@ -8,6 +8,11 @@ A config directory holds:
   portfolio.yaml  real portfolio pieces (the only source analogs can come from)
   searches.yaml   searches the fetch agent runs (not used by the scorer itself)
   rules.yaml      proposal lint rules (word limits, banned phrases)
+
+Optional (v2, every feature off when absent):
+  features.yaml   feature flags; drafting and sending are hard-locked off
+  policy.yaml     pass/review/reject policy per lane, versioned
+  context dir     knowledge/profiles/*.yaml: the four-dimension professional model
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ class LaneConfig(BaseModel):
     critical_missing: list[str] = Field(default_factory=list)
     minor_missing: list[str] = Field(default_factory=list)   # tools we don't use: penalty, not knockout
     min_budget: float = 0.0              # fixed budgets under half of this are knocked out
+    exploratory: bool = False            # strategic-expansion lane: never passes, review only
 
 
 class LanesConfig(BaseModel):
@@ -136,6 +142,59 @@ class RulesConfig(BaseModel):
     hook_types: list[str] = Field(default_factory=lambda: ["A", "B", "C", "D", "E"])
 
 
+LOCKED_OFF = ("auto_draft", "auto_send")
+
+
+class FeaturesConfig(BaseModel):
+    """Every new behaviour ships dark. Flags only switch on through a reviewed PR."""
+    policy_verdicts: bool = False        # pass/review/reject/unknown with reasons
+    capability_scoring: bool = False     # four-dimension professional model in score and routing
+    client_risk: bool = False            # Client Risk Index as a factor and policy input
+    commercial_potential: bool = False   # value beyond budget: repeat, expansion, strategic lane
+    exploratory_lanes: bool = False      # strategic-expansion lanes reach review (never pass)
+    team_combos: bool = False            # suggest member combinations for multi-lane jobs
+    dynamic_frequency: bool = False      # adapt search cadence to observed yield
+    slack_bot: bool = False              # chat.update + reactions; webhook stays as fallback
+    auto_draft: bool = False             # LOCKED: proposal drafting by agents
+    auto_send: bool = False              # LOCKED: proposal submission
+    context_dir: str | None = None       # where profile contexts live (relative to config dir)
+
+    def model_post_init(self, __context) -> None:
+        for name in LOCKED_OFF:
+            if getattr(self, name):
+                raise ValueError(f"feature {name} is locked off until the team approves it")
+
+
+class LanePolicy(BaseModel):
+    """Commercial protection per lane. Floors protect; they do not rank."""
+    min_fixed: float | None = None       # under this: reject
+    review_fixed: float | None = None    # between min and this: review
+    min_rate: float | None = None        # hourly max under this: reject
+    review_rate: float | None = None
+    max_proposals: int | None = None     # above: reject unless capability fit is exceptional
+    review_proposals: int | None = None
+    disabled: bool | None = None         # lane switched off by a strategy overlay: reject
+    monthly_cap: int | None = None       # max alerts per month in this lane (strategy overlay)
+
+
+class PolicyConfig(BaseModel):
+    version: str = "0"
+    default: LanePolicy = Field(default_factory=LanePolicy)
+    lanes: dict[str, LanePolicy] = Field(default_factory=dict)
+    client_min_rating: float = 3.5       # with >= client_min_reviews reviews: reject
+    client_review_rating: float = 4.5
+    client_min_reviews: int = 1
+    max_risk: float = 0.7                # Client Risk Index above this: reject
+    review_risk: float = 0.45
+    exceptional_fit: float = 0.9         # capability fit that overrides crowding
+
+    def for_lane(self, lane: str | None) -> LanePolicy:
+        base = self.default.model_dump()
+        if lane and lane in self.lanes:
+            base.update({k: v for k, v in self.lanes[lane].model_dump().items() if v is not None})
+        return LanePolicy(**base)
+
+
 class Config(BaseModel):
     lanes: LanesConfig
     countries: CountriesConfig
@@ -144,6 +203,8 @@ class Config(BaseModel):
     portfolio: PortfolioConfig
     rules: RulesConfig
     searches: dict = Field(default_factory=dict)
+    features: FeaturesConfig = Field(default_factory=FeaturesConfig)
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
     root: Path | None = None
 
 
@@ -159,10 +220,38 @@ def load_config(root: str | Path) -> Config:
     if missing:
         raise FileNotFoundError(f"config dir {root} is missing: {', '.join(m + '.yaml' for m in missing)}")
     data = {n: _load(root / f"{n}.yaml") for n in required}
-    searches = _load(root / "searches.yaml") if (root / "searches.yaml").exists() else {}
-    cfg = Config(**data, searches=searches, root=root)
+    optional = {n: _load(root / f"{n}.yaml") for n in ("searches", "features", "policy")
+                if (root / f"{n}.yaml").exists()}
+    cfg = Config(**data, **optional, root=root)
+    _apply_strategies(cfg, root / "strategy")
+    exp = root / "lanes.exploratory.yaml"
+    if cfg.features.exploratory_lanes and exp.exists():
+        # strategic-expansion lanes only exist for the classifier when the flag is on,
+        # so adding them to the repo cannot change today's decisions
+        for name, lane in (_load(exp).get("lanes") or {}).items():
+            if name in cfg.lanes.lanes:
+                raise ValueError(f"exploratory lane {name} already defined in lanes.yaml")
+            cfg.lanes.lanes[name] = LaneConfig(**lane, exploratory=True) if "exploratory" not in lane \
+                else LaneConfig(**lane)
     _cross_check(cfg)
     return cfg
+
+
+def _apply_strategies(cfg: Config, folder: Path) -> None:
+    """``strategy/<lane>.yaml`` holds named options for an open commercial decision and the one
+    that is ``active``. The active option overrides that lane's policy, so switching strategy is a
+    one-line change and never touches lanes.yaml (legacy scoring is unaffected)."""
+    if not folder.is_dir():
+        return
+    for f in sorted(folder.glob("*.yaml")):
+        data = _load(f)
+        active = data.get("active")
+        opt = (data.get("options") or {}).get(active)
+        if opt is None:
+            raise ValueError(f"{f.name}: active option {active!r} not in options")
+        fields = {k: v for k, v in opt.items() if k in LanePolicy.model_fields}
+        merged = {**(cfg.policy.lanes[f.stem].model_dump() if f.stem in cfg.policy.lanes else {}), **fields}
+        cfg.policy.lanes[f.stem] = LanePolicy(**merged)
 
 
 def _cross_check(cfg: Config) -> None:
