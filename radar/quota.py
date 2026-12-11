@@ -1,0 +1,115 @@
+"""Real alert quotas, independent of how many times the radar runs.
+
+Two caps, both counted from what actually went out to Slack (the ledger in the state file),
+never from what one run happened to see:
+
+* daily cap per exploratory lane: ``max_alerts_per_day`` of the exploratory positioning line
+  that owns the lane (knowledge/profiles/<person>.yaml). Strategic-expansion work never crowds
+  the core pipeline, however often the radar runs in a day.
+* monthly cap per lane: ``monthly_cap`` of the lane policy, usually set by a strategy overlay
+  (config/strategy/embroidery.yaml option b). Applies with or without policy verdicts.
+
+``apply`` runs at score time (it only demotes jobs that would exceed a cap) and ``record`` runs
+at notify time, after a message is really sent. Days and months are UTC.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from . import capability as capmod
+from .config import Config
+from .models import ScoredJob
+from .state import State
+
+LEDGER_DAYS = 70          # enough history for the current and the previous month
+
+
+def _day(now: datetime | None) -> str:
+    return (now or datetime.now(timezone.utc)).astimezone(timezone.utc).date().isoformat()
+
+
+def exploratory_limits(cfg: Config) -> dict[str, int]:
+    """lane -> alerts per day, from every exploratory positioning line (the strictest wins)."""
+    ctxs = capmod.load_contexts(cfg)
+    limits: dict[str, int] = {}
+    for c in (ctxs.profiles.values() if ctxs else []):
+        for line in c.positioning:
+            if line.exploratory and line.max_alerts_per_day is not None:
+                for lane in line.lanes:
+                    limits[lane] = min(limits.get(lane, line.max_alerts_per_day), line.max_alerts_per_day)
+    return limits
+
+
+def used(st: State, lane: str, *, day: str | None = None, month: str | None = None,
+         mode: str | None = None) -> int:
+    n = 0
+    for d, entries in st.alerts.items():
+        if day and d != day:
+            continue
+        if month and not d.startswith(month):
+            continue
+        n += sum(1 for e in entries if e.get("lane") == lane and (mode is None or e.get("mode") == mode))
+    return n
+
+
+def _is_exploratory(sj: ScoredJob, cfg: Config) -> bool:
+    if sj.policy is not None:
+        return sj.policy.lane_mode == "exploratory"
+    lane = sj.primary_lane
+    return bool(lane and lane in cfg.lanes.lanes and cfg.lanes.lanes[lane].exploratory)
+
+
+def _alertable(sj: ScoredJob) -> bool:
+    """Would this job produce a Slack alert? passes -> brief; review verdict -> review alert."""
+    return sj.passes or (sj.policy is not None and sj.policy.verdict == "review")
+
+
+def _block(sj: ScoredJob, reason: str) -> None:
+    sj.passes = False
+    if sj.policy is not None:
+        sj.policy.verdict = "reject"
+        sj.policy.reasons.append(f"reject: {reason}")
+    if reason not in sj.knockouts:
+        sj.knockouts.append(reason)
+
+
+def apply(scored: list[ScoredJob], st: State, cfg: Config, now: datetime | None = None) -> list[str]:
+    """Demote, best score first, every alert that would exceed a daily or monthly cap."""
+    day = _day(now)
+    month = day[:7]
+    daily = exploratory_limits(cfg)
+    taken_day: dict[str, int] = {}
+    taken_month: dict[str, int] = {}
+    notes: list[str] = []
+    for sj in sorted(scored, key=lambda s: -s.score):
+        lane = sj.primary_lane
+        if not lane or not _alertable(sj) or st.is_seen(sj.job.id):
+            continue
+        if _is_exploratory(sj, cfg) and lane in daily:
+            n = used(st, lane, day=day, mode="exploratory") + taken_day.get(lane, 0)
+            if n >= daily[lane]:
+                _block(sj, f"tope diario exploratorio de {lane} alcanzado ({daily[lane]}/día)")
+                notes.append(f"{sj.job.id}: tope diario {lane}")
+                continue
+            taken_day[lane] = taken_day.get(lane, 0) + 1
+        cap = cfg.policy.for_lane(lane).monthly_cap
+        if cap is not None:
+            n = used(st, lane, month=month) + taken_month.get(lane, 0)
+            if n >= cap:
+                _block(sj, f"tope mensual de {lane} alcanzado ({cap}/mes)")
+                notes.append(f"{sj.job.id}: tope mensual {lane}")
+                continue
+            taken_month[lane] = taken_month.get(lane, 0) + 1
+    return notes
+
+
+def record(st: State, sj: ScoredJob, cfg: Config, kind: str, now: datetime | None = None) -> None:
+    """Charge one sent alert to the ledger (called by notify after a successful post)."""
+    day = _day(now)
+    st.alerts.setdefault(day, []).append({
+        "job": sj.job.id, "lane": sj.primary_lane, "kind": kind,
+        "mode": "exploratory" if _is_exploratory(sj, cfg) else "core",
+    })
+    keep = sorted(st.alerts)[-LEDGER_DAYS:]
+    st.alerts = {k: st.alerts[k] for k in keep}

@@ -45,6 +45,15 @@ class LanesConfig(BaseModel):
     flags: dict[str, list[str]] = Field(default_factory=dict)   # H1..H5
     full_mode_terms: list[str] = Field(default_factory=list)
     deferred_start: list[str] = Field(default_factory=list)  # 'just collecting quotes' signals
+    roles: "RolesConfig" = Field(default_factory=lambda: RolesConfig())
+
+
+class RolesConfig(BaseModel):
+    """Title-level role check. Lane terms say *what* a job is about ("landing pages"); the role in the
+    title says *who* the client is hiring ("Copywriter"). A title that names only roles we do not
+    perform is out of our capabilities even when its topic matches a lane."""
+    off_target: list[str] = Field(default_factory=list)   # roles we do not perform
+    ours: list[str] = Field(default_factory=list)         # roles we perform; any of them keeps the job
 
 
 class CountriesConfig(BaseModel):
@@ -89,6 +98,7 @@ class WeightsConfig(BaseModel):
     require_details: bool = True         # a job needs its `get` (client record) to pass
     shortlist_limit: int = 15            # max `get` calls per run
     max_briefs: int = 5                  # max proposals drafted (and notified) per run, best first
+    max_review_alerts: int = 3           # max "para revisión" alerts per run (policy verdicts only)
     shortlist_margin: float = 15.0       # points below threshold still worth a `get`
 
 

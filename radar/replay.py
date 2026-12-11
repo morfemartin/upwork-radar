@@ -18,6 +18,7 @@ from typing import Iterable
 
 from .config import Config
 from .models import Job, ScoredJob
+from . import reposts as repostmod
 from .score import score_all
 
 RUN_FORMAT = "%Y%m%dT%H%M%SZ"
@@ -49,14 +50,20 @@ def decision(s: ScoredJob) -> dict:
     }
 
 
-def replay_run(run_dir: Path, cfg: Config) -> dict[str, dict]:
+def replay_run(run_dir: Path, cfg: Config, history: dict | None = None) -> dict[str, dict]:
     jobs = [Job(**j) for j in json.loads((run_dir / "jobs.json").read_text(encoding="utf-8"))]
-    return {s.job.id: decision(s) for s in score_all(jobs, cfg, now=run_time(run_dir))}
+    now = run_time(run_dir)
+    scored = score_all(jobs, cfg, now=now, history=history)
+    if history is not None:                 # runs are replayed in time order: earlier postings are known
+        for j in jobs:
+            repostmod.register(history, j, run=run_dir.name, now=now)
+    return {s.job.id: decision(s) for s in scored}
 
 
 def replay(inbox: str | Path, cfg: Config) -> dict[str, dict[str, dict]]:
-    """run name -> job id -> decision."""
-    return {d.name: replay_run(d, cfg) for d in iter_runs(inbox)}
+    """run name -> job id -> decision. The cross-run repost registry is rebuilt as the runs replay."""
+    history: dict = {}
+    return {d.name: replay_run(d, cfg, history) for d in iter_runs(inbox)}
 
 
 def diff(a: dict[str, dict[str, dict]], b: dict[str, dict[str, dict]],

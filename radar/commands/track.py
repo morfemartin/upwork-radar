@@ -58,14 +58,17 @@ def register(app: typer.Typer) -> None:
                 reason: str = typer.Option("archived_stale_pre_v2", "--reason"),
                 state: str = typer.Option(STATE, "--state"),
                 events: Path = typer.Option(None, "--events", help="Registrar brief_archived aquí"),
+                include_legacy: bool = typer.Option(False, "--include-legacy",
+                                                    help="Incluir entradas v1 notificadas sin etapa"),
                 dry_run: bool = typer.Option(False, "--dry-run")) -> None:
         """Archiva (de forma reversible) las fichas en STAGE más viejas que N días."""
         if dry_run:
-            ids = tracking.archive_candidates(State(state), stage, older_than_days)
+            ids = tracking.archive_candidates(State(state), stage, older_than_days, include_legacy=include_legacy)
             typer.echo(f"{len(ids)} fichas se archivarían (dry-run) con motivo {reason}")
             return
         with State.open(state) as st:
-            ids = tracking.archive(st, stage, older_than_days, reason, now=datetime.now(timezone.utc))
+            ids = tracking.archive(st, stage, older_than_days, reason, now=datetime.now(timezone.utc),
+                                   include_legacy=include_legacy)
             evs = tracking.archive_events(st, ids)
         if events and evs:
             EventLog(events).append(evs)

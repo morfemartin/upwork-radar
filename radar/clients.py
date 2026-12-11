@@ -47,7 +47,7 @@ def repost_index(jobs: Iterable[Job]) -> dict[str, set[str]]:
     return idx
 
 
-def risk_index(job: Job, repost_count: int = 0) -> tuple[float, list[str]]:
+def risk_index(job: Job, repost_count: int = 0, reposted_from: list[str] | None = None) -> tuple[float, list[str]]:
     c = job.client
     r, why = 0.0, []
     if c.payment_verified is False:
@@ -78,7 +78,11 @@ def risk_index(job: Job, repost_count: int = 0) -> tuple[float, list[str]]:
     if flags:
         r += min(0.3, 0.1 * len(flags))
         why.append("reseñas con alertas: " + ", ".join(flags[:3]))
-    if repost_count >= 2:
+    if reposted_from:
+        # the same client posted this job before and it is still open: the first round did not hire
+        r += 0.15
+        why.append(f"republicación de {len(reposted_from)} job(s) anterior(es) sin contratar")
+    elif repost_count >= 2:
         r += 0.1
         why.append(f"publicó {repost_count} jobs similares (posible repost)")
     return round(min(1.0, r), 3), why

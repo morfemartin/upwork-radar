@@ -20,6 +20,7 @@ from .config import Config
 from .filters import age_hours, knockouts
 from .lanes import classify, flags, matched
 from .models import Factor, Job, LaneHit, ScoredJob
+from . import reposts as repostmod
 from .policy import cap_exploratory, decide
 from .route import route
 
@@ -221,7 +222,8 @@ def _line_weight(lanes: list[LaneHit], ctxs) -> tuple[float, bool]:
 
 
 def score_job(job: Job, cfg: Config, now: datetime | None = None,
-              reposts: dict[str, set[str]] | None = None) -> ScoredJob:
+              reposts: dict[str, set[str]] | None = None,
+              history: dict | None = None) -> ScoredJob:
     lanes = classify(job, cfg.lanes)
     ko, warn = knockouts(job, lanes, cfg, now)
     fl = flags(job, cfg.lanes)
@@ -260,7 +262,8 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
     if feat.client_risk or feat.policy_verdicts:
         fp = fingerprint(job)
         reposts_n = len((reposts or {}).get(fp, ()))
-        risk, reasons = risk_index(job, reposts_n)
+        prior = repostmod.detect(job, history) if history else []
+        risk, reasons = risk_index(job, reposts_n, prior)
         if feat.client_risk:
             factors.append(Factor(name="client_risk", value=round(1 - risk, 3),
                                   weight=w.get("client_risk", V2_WEIGHTS["client_risk"]),
@@ -310,6 +313,9 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
     exploratory = bool(lanes and cfg.lanes.lanes[lanes[0].lane].exploratory) or ctx_exploratory
     if risk is not None:
         sj.risk, sj.risk_reasons, sj.client_fingerprint = risk, reasons, fp
+        sj.reposted_from = prior
+        if prior:
+            sj.warnings.append(f"republicación de {', '.join(prior[:3])}")
         sj.client_intel = client_intel(job, risk, reasons, fp, reposts_n)
     sj.commercial_potential = potential
     if ctxs and lanes:
@@ -334,10 +340,12 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
     return sj
 
 
-def score_all(jobs: list[Job], cfg: Config, now: datetime | None = None) -> list[ScoredJob]:
+def score_all(jobs: list[Job], cfg: Config, now: datetime | None = None,
+              history: dict | None = None) -> list[ScoredJob]:
+    """``history``: the cross-run repost registry (``State.clients``); None = this batch only."""
     feat = cfg.features
     reposts = repost_index(jobs) if (feat.client_risk or feat.policy_verdicts) else None
-    scored = [score_job(j, cfg, now, reposts) for j in jobs]
+    scored = [score_job(j, cfg, now, reposts, history) for j in jobs]
     if feat.policy_verdicts:
         ctxs = capmod.load_contexts(cfg)
         limits = [l.max_alerts_per_day for c in (ctxs.profiles.values() if ctxs else [])

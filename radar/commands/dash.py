@@ -10,6 +10,8 @@ import typer
 
 from .. import connects as connects_mod
 from .. import dashboard
+from ..contracts import Event, utcnow
+from ..events import EventLog
 from ..state import State
 
 
@@ -39,7 +41,9 @@ def register(app: typer.Typer) -> None:
                  by: str = typer.Option("lane", "--by", help="profile | lane | month"),
                  monthly_budget: int = typer.Option(None, "--monthly-budget"),
                  export_totals: Path = typer.Option(None, "--export-totals",
-                                                    help="Escribe solo los totales agregados (compartibles)")) -> None:
+                                                    help="Escribe solo los totales agregados (compartibles)"),
+                 events: Path = typer.Option(None, "--events",
+                                             help="Registra sync_completed (solo conteo) en el log compartido")) -> None:
         """Gasto y retorno de Connects de un perfil, con alertas. Solo lectura."""
         seen = State(state).seen if Path(state).exists() else {}
         ps = connects_mod.attach_lanes(connects_mod.load_dir(proposals_dir, profile), seen)
@@ -51,3 +55,9 @@ def register(app: typer.Typer) -> None:
             typer.echo(f"ALERTA {a}")
         if export_totals:
             export_totals.write_text(json.dumps(connects_mod.shared_totals(ps), indent=2), encoding="utf-8")
+        if events:
+            now = utcnow()
+            EventLog(events).append([Event(ts=now, producer=f"{profile}-sync", type="sync_completed", profile=profile,
+                                           payload={"source": "upwork_proposals", "count": len(ps),
+                                                    "key": f"{profile}:{now.date().isoformat()}"})])
+            typer.echo(f"sync_completed registrado para {profile} ({len(ps)} propuestas)")

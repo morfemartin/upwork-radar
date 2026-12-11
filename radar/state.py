@@ -32,6 +32,8 @@ class State:
         data = json.loads(self.path.read_text(encoding="utf-8")) if self.path.exists() else {}
         self.seen: dict[str, dict] = data.get("seen", {})
         self.hooks: dict[str, list[str]] = data.get("hooks", {})
+        self.alerts: dict[str, list[dict]] = data.get("alerts", {})      # day -> alerts sent (quota ledger)
+        self.clients: dict[str, list[dict]] = data.get("clients", {})    # client key -> postings (reposts)
 
     @classmethod
     @contextlib.contextmanager
@@ -84,5 +86,9 @@ class State:
     def save(self) -> None:
         keep = sorted(self.hooks)[-14:]      # keep only the last 14 days of hook history
         self.hooks = {k: self.hooks[k] for k in keep}
-        atomic_write(self.path, json.dumps({"version": STATE_VERSION, "seen": self.seen, "hooks": self.hooks},
-                                           indent=2, ensure_ascii=False))
+        data = {"version": STATE_VERSION, "seen": self.seen, "hooks": self.hooks}
+        if self.alerts:
+            data["alerts"] = self.alerts
+        if self.clients:
+            data["clients"] = self.clients
+        atomic_write(self.path, json.dumps(data, indent=2, ensure_ascii=False))

@@ -100,6 +100,7 @@ class ScoredJob(BaseModel):
     risk: float | None = None                    # Client Risk Index 0-1 (higher = riskier)
     risk_reasons: list[str] = Field(default_factory=list)
     client_fingerprint: str | None = None
+    reposted_from: list[str] = Field(default_factory=list)   # earlier job ids this posting repeats
     client_intel: dict | None = None
     capability: dict | None = None               # value, level, line, explanation, per_lane
     commercial_potential: float | None = None

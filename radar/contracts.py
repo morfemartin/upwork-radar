@@ -58,8 +58,9 @@ EventType = Literal[
     # intelligence
     "profile_snapshot", "learning_observation", "learning_hypothesis", "learning_validated",
     "learning_rejected", "connects_spent",
-    # health
-    "heartbeat",
+    # health; sync_completed says a holder's read of their own Upwork data finished,
+    # so a 0 after it is "no activity" and not "nothing synchronised yet"
+    "heartbeat", "sync_completed",
 ]
 
 

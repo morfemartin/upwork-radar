@@ -27,6 +27,10 @@ _REACHED = {  # statuses that imply a funnel stage was reached
     "interview": {"interview", "offer", "won"},
     "won": {"won"},
 }
+POST_PUBLICATION = ["submitted", "viewed", "interview", "won"]
+_OUTCOME_EVENTS = {"proposal_submitted", "proposal_viewed", "interview", "offer", "won", "lost",
+                   "no_reply", "withdrawn", "decision_sent", "connects_spent"}
+UNSYNCED = "sin datos sincronizados"
 
 
 def _age_hours(job: dict, now: datetime | None) -> float | None:
@@ -72,7 +76,7 @@ def scan_runs(inbox: str | Path | None) -> dict:
 def _group(jobs: dict[str, dict], key: str) -> list[dict]:
     g: dict[str, list[dict]] = defaultdict(list)
     for r in jobs.values():
-        g[r.get(key) or "—"].append(r)
+        g[r.get(key) or ("sin carril" if key == "lane" else "—")].append(r)
     rows = []
     for k, rs in g.items():
         passing = [r for r in rs if r["passes"]]
@@ -128,7 +132,24 @@ def collect(state_path: str | Path | None = None, events_dir: str | Path | None 
             per_profile[i["assignee"]][i.get("stage") or ("announced" if i.get("notified") else "scored")] += 1
 
     learnings = learning.ladder_counts(learning.load_dir(learnings_dir)) if learnings_dir else {}
-    totals = json.loads(Path(connects_totals).read_text(encoding="utf-8")) if connects_totals else {}
+    totals_path = Path(connects_totals) if connects_totals else None
+    totals = json.loads(totals_path.read_text(encoding="utf-8")) if totals_path and totals_path.exists() else {}
+
+    # Data availability: a 0 only means "no activity" when the source was actually read.
+    syncs = [e for e in events if e.type == "sync_completed"]
+    last_sync: dict[str, str] = {}
+    for e in syncs:
+        who = e.profile or e.payload.get("person") or "—"
+        last_sync[who] = max(last_sync.get(who, ""), e.ts.isoformat(timespec="minutes"))
+    outcomes_synced = bool(syncs or totals or any(e.type in _OUTCOME_EVENTS for e in events))
+    sources = {
+        "state": st is not None,
+        "events": events_dir is not None,
+        "runs": bool(runs),
+        "learnings": learnings_dir is not None,
+        "outcomes": outcomes_synced,
+        "connects": bool(totals),
+    }
 
     return {
         "generated": now.isoformat(timespec="minutes"),
@@ -142,6 +163,8 @@ def collect(state_path: str | Path | None = None, events_dir: str | Path | None 
         "learnings": learnings,
         "connects": totals,
         "anomalies": sum(len(o.anomalies) for o in opps.values()),
+        "sources": sources,
+        "last_sync": dict(sorted(last_sync.items())),
     }
 
 
@@ -196,10 +219,29 @@ def _table(rows: list[dict], cols: list[tuple[str, str]]) -> str:
     return f"<table><tr>{head}</tr>{''.join(body)}</table>"
 
 
+def _known(data: dict, stage: str) -> bool:
+    src = data.get("sources") or {}
+    if stage in POST_PUBLICATION:
+        return bool(src.get("outcomes"))
+    return bool(src.get("state") or src.get("runs"))
+
+
 def render(data: dict) -> str:
     f = data["funnel"]
-    kpis = "".join(f"<div><b>{_e(f[k])}</b><span class='mut'>{_e(k)}</span></div>" for k in FUNNEL)
-    funnel = _bars([(k, f[k]) for k in FUNNEL])
+    src = data.get("sources") or {}
+
+    def kpi(k: str) -> str:
+        if _known(data, k):
+            return f"<div><b>{_e(f[k])}</b><span class='mut'>{_e(k)}</span></div>"
+        return f"<div title='{UNSYNCED}'><b class='mut'>—</b><span class='mut'>{_e(k)} · {UNSYNCED}</span></div>"
+    kpis = "".join(kpi(k) for k in FUNNEL)
+    funnel = _bars([(k, f[k]) for k in FUNNEL if _known(data, k)])
+    if not src.get("outcomes"):
+        funnel += ('<p class="mut">Enviadas, vistas, entrevistas y ganadas: <b>sin datos sincronizados</b> '
+                   '(ningún titular ha sincronizado aún sus propuestas; no significa cero actividad).</p>')
+    elif data.get("last_sync"):
+        funnel += '<p class="mut">Última sincronización: ' + " · ".join(
+            f"{_e(k)} {_e(v)}" for k, v in data["last_sync"].items()) + "</p>"
     lanes = _table(data["by_lane"], [("key", "carril"), ("jobs", "jobs"), ("pass", "pasan"), ("rate", "tasa"),
                                      ("median_age_h", "edad mediana (h)")])
     idents = _table(data["by_identity"], [("key", "identidad"), ("jobs", "jobs"), ("pass", "pasan"),
@@ -210,16 +252,34 @@ def render(data: dict) -> str:
                        f"máxima {max(ages):.1f} días") if ages else "Sin fichas pendientes."
     backlog_tbl = _table(backlog[:15], [("job", "job"), ("stage", "etapa"), ("lane", "carril"),
                                         ("assignee", "responsable"), ("age_days", "días"), ("queued_runs", "corridas en cola")])
-    archived = _bars(sorted(data["archived"].items(), key=lambda kv: -kv[1]))
-    profiles = _table([{"key": k, **v} for k, v in data["per_profile"].items()],
+    if data["archived"]:
+        archived = _bars(sorted(data["archived"].items(), key=lambda kv: -kv[1]))
+    elif src.get("state"):
+        archived = '<p class="mut">0 archivadas.</p>'
+    else:
+        archived = f'<p class="mut">{UNSYNCED} (no se leyó el estado).</p>'
+    profiles = _table([{"key": k, "announced": 0, "published": 0, "archived": 0, "queued": 0, **v}
+                       for k, v in data["per_profile"].items()],
                       [("key", "persona"), ("announced", "anunciadas"), ("published", "publicadas"),
                        ("archived", "archivadas"), ("queued", "en cola")])
-    status = _bars(list(data["status"].items()))
-    learn = _bars(list(data["learnings"].items())) if data["learnings"] else '<p class="mut">Sin aprendizajes registrados.</p>'
+    status = _bars(list(data["status"].items())) if data["status"] else (
+        '<p class="mut">0 oportunidades.</p>' if src.get("state") or src.get("events") else f'<p class="mut">{UNSYNCED}.</p>')
+    if data["learnings"] and any(data["learnings"].values()):
+        learn = _bars(list(data["learnings"].items()))
+    elif src.get("learnings"):
+        learn = '<p class="mut">0 aprendizajes registrados.</p>'
+    else:
+        learn = f'<p class="mut">{UNSYNCED} (no hay directorio de aprendizajes).</p>'
     conn_rows = [{"key": k, **v} for k, v in data["connects"].items()]
     connects = _table(conn_rows, [("key", "perfil"), ("proposals", "propuestas"), ("connects", "Connects"),
                                   ("viewed", "vistas"), ("interview", "entrevistas"), ("won", "ganadas")]) \
-        if conn_rows else '<p class="mut">Sin datos de Connects compartidos (cada titular decide exportar sus totales).</p>'
+        if conn_rows else ('<p class="mut">Connects: <b>sin datos sincronizados</b> (cada titular decide exportar '
+                           'sus totales; no significa cero gasto).</p>')
+    labels = {"state": "estado del radar", "events": "registro de eventos", "runs": "corridas puntuadas",
+              "learnings": "aprendizajes", "outcomes": "resultados de propuestas (sincronización de titulares)",
+              "connects": "totales de Connects"}
+    sources = "<ul>" + "".join(
+        f"<li>{_e(labels[k])}: {'leído' if v else '<b>' + UNSYNCED + '</b>'}</li>" for k, v in src.items()) + "</ul>"
     anomalies = (f'<p class="warn">{data["anomalies"]} transición(es) inválidas registradas como anomalía.</p>'
                  if data["anomalies"] else "")
     return f"""<!doctype html><html lang="es"><head><meta charset="utf-8">
@@ -235,6 +295,7 @@ def render(data: dict) -> str:
 <div><h2>Archivadas (reversible)</h2>{archived}</div></div>
 <div class="grid"><div><h2>Por persona</h2>{profiles}</div><div><h2>Connects</h2>{connects}</div></div>
 <h2>Aprendizaje (escalera epistémica)</h2>{learn}
+<h2>Fuentes de datos</h2>{sources}
 </body></html>
 """
 

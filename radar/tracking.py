@@ -235,12 +235,19 @@ def counts(opps: dict[str, Opportunity]) -> dict[str, int]:
 
 # --------------------------------------------------------------------------- reversible archive
 
-def archive_candidates(state: State, stage: str, older_than_days: float, now: datetime | None = None) -> list[str]:
+def _legacy_announced(info: dict) -> bool:
+    """v1 entries from before stages existed: notified to Slack, no stage recorded."""
+    return info.get("notified") is True and not info.get("stage")
+
+
+def archive_candidates(state: State, stage: str, older_than_days: float, now: datetime | None = None,
+                       include_legacy: bool = False) -> list[str]:
     now = now or datetime.now(timezone.utc)
     limit = now - timedelta(days=older_than_days)
     out = []
     for jid, info in state.seen.items():
-        if info.get("stage") != stage:
+        legacy = include_legacy and stage == "announced" and _legacy_announced(info)
+        if info.get("stage") != stage and not legacy:
             continue
         first = _ts(info.get("first_seen"))
         if first is None or first <= limit:
@@ -249,10 +256,12 @@ def archive_candidates(state: State, stage: str, older_than_days: float, now: da
 
 
 def archive(state: State, stage: str = "announced", older_than_days: float = 3,
-            reason: str = "archived_stale_pre_v2", now: datetime | None = None) -> list[str]:
-    """Mark matching jobs archived, remembering exactly what they were."""
+            reason: str = "archived_stale_pre_v2", now: datetime | None = None,
+            include_legacy: bool = False) -> list[str]:
+    """Mark matching jobs archived, remembering exactly what they were (legacy entries had no stage:
+    ``archived_from`` stays empty and ``unarchive`` removes the stage again)."""
     now = now or datetime.now(timezone.utc)
-    ids = archive_candidates(state, stage, older_than_days, now)
+    ids = archive_candidates(state, stage, older_than_days, now, include_legacy)
     for jid in ids:
         info = state.seen[jid]
         info["archived_from"] = info.get("stage")

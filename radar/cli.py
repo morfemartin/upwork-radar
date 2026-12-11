@@ -24,6 +24,8 @@ from .lint import lint_many
 from .models import Job, ScoredJob
 from .notify import build_message, post
 from .score import score_all
+from . import quota
+from . import reposts as repostmod
 from .state import State
 
 app = typer.Typer(add_completion=False, help="Deterministic Upwork triage and proposal pipeline.")
@@ -85,7 +87,7 @@ def shortlist(run: Path, config: str = ConfigOpt, state: str = StateOpt) -> None
     cfg = load_config(config)
     st = State(state)
     w = cfg.weights
-    candidates = [s for s in score_all(_jobs(run), cfg)
+    candidates = [s for s in score_all(_jobs(run), cfg, history=st.clients)
                   if not st.is_seen(s.job.id) and not s.knockouts and not s.job.has_details
                   and s.score >= w.notify_threshold - w.shortlist_margin]
     candidates.sort(key=lambda s: -s.score)
@@ -99,7 +101,10 @@ def score(run: Path, config: str = ConfigOpt, state: str = StateOpt) -> None:
     """Score and route RUN/jobs.json into RUN/scored.json."""
     cfg = load_config(config)
     st = State(state)
-    scored = [s for s in score_all(_jobs(run), cfg) if not st.is_seen(s.job.id)]
+    scored = [s for s in score_all(_jobs(run), cfg, history=st.clients) if not st.is_seen(s.job.id)]
+    for note in quota.apply(scored, st, cfg):       # daily / monthly caps, counted from alerts really sent
+        typer.echo(f"TOPE {note}")
+    scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -s.score))
     _dump(run / "scored.json", scored)
     _table(scored)
     typer.echo(f"\n{sum(s.passes for s in scored)} pasan el umbral de {cfg.weights.notify_threshold:g}")
@@ -174,6 +179,8 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
                 ok = False
                 typer.echo(f"UNCERTAIN {job_id}: {exc}")
             st.outbox_done(job_id, ok)
+            if ok:
+                quota.record(st, sj, cfg, "brief")
             st.mark(job_id, notified=ok, score=sj.score, probability=sj.probability, lane=sj.primary_lane,
                     identity=sj.identity, assignee=sj.assignee, lint_ok=r.ok, brief=str(path), run=str(run),
                     stage=("published" if drafted else "announced") if ok else "uncertain")
@@ -182,7 +189,35 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
             st.save()
             sent += ok
             uncertain += not ok
+        # review alerts (policy verdicts only): no brief, no draft; a human decides
+        reviews = [s for s in by_id.values() if s.policy is not None and s.policy.verdict == "review"
+                   and not st.is_seen(s.job.id) and st.outbox(s.job.id) not in ("pending", "uncertain")]
+        for sj in sorted(reviews, key=lambda s: -s.score)[:cfg.weights.max_review_alerts]:
+            msg = build_message(sj, cfg, None, None, stage="review")
+            if dry_run:
+                typer.echo(msg["text"] + "\n---")
+                continue
+            st.outbox_begin(sj.job.id, "review")
+            st.save()
+            try:
+                post(msg)
+                ok = True
+            except Exception as exc:
+                ok = False
+                typer.echo(f"UNCERTAIN {sj.job.id}: {exc}")
+            st.outbox_done(sj.job.id, ok)
+            st.mark(sj.job.id, notified=ok, score=sj.score, lane=sj.primary_lane, identity=sj.identity,
+                    assignee=sj.assignee, run=str(run), stage="review_alerted" if ok else "uncertain",
+                    verdict="review", policy_version=sj.policy.policy_version)
+            if ok:
+                quota.record(st, sj, cfg, "review")
+            st.save()
+            sent += ok
+            uncertain += not ok
         if not dry_run:
+            for s in by_id.values():        # cross-run repost registry: every job this run scored
+                repostmod.register(st.clients, s.job, run=str(run))
+            repostmod.prune(st.clients)
             for s in by_id.values():
                 if st.is_seen(s.job.id):
                     continue
