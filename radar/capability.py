@@ -40,7 +40,7 @@ class Contexts:
         return next((p for p, c in self.profiles.items() if identity in c.identities), None)
 
 
-_CACHE: dict[Path, Contexts] = {}
+_CACHE: dict[tuple, Contexts] = {}
 
 
 def load_contexts(cfg: Config) -> Contexts | None:
@@ -49,8 +49,9 @@ def load_contexts(cfg: Config) -> Contexts | None:
     if not rel:
         return None
     root = (Path(cfg.root or ".") / rel).resolve()
-    if root in _CACHE:
-        return _CACHE[root]
+    stamp = tuple(sorted((f.name, f.stat().st_mtime_ns) for f in root.glob("*.yaml"))) if root.is_dir() else ()
+    if (root, stamp) in _CACHE:          # a profile edited on disk is read again
+        return _CACHE[(root, stamp)]
     ctx = Contexts()
     if root.is_dir():
         for f in sorted(root.glob("*.yaml")):
@@ -62,7 +63,7 @@ def load_contexts(cfg: Config) -> Contexts | None:
                 ctx.agency = AgencyContext(**data)
             elif "person" in data:
                 ctx.profiles[data["person"]] = ProfileContext(**data)
-    _CACHE[root] = ctx
+    _CACHE[(root, stamp)] = ctx
     return ctx
 
 

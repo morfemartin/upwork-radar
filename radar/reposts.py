@@ -21,7 +21,8 @@ from .clients import spent_bucket
 from .models import Job
 
 SIMILARITY = 0.5
-KEEP_DAYS = 120
+KEEP_DAYS = 120          # registry memory
+WINDOW_DAYS = 30         # a posting older than this is a new need, not a repost
 PER_KEY = 40
 _STOP = {"and", "the", "for", "with", "our", "you", "your", "need", "needed", "looking", "seeking",
          "hiring", "wanted", "who", "can", "from", "into", "this", "that", "new", "a", "an", "of", "to", "in"}
@@ -45,14 +46,46 @@ def similarity(a: list[str], b: list[str]) -> float:
     return len(sa & sb) / len(sa | sb) if sa and sb else 0.0
 
 
-def detect(job: Job, registry: dict[str, list[dict]]) -> list[str]:
-    """Earlier job ids (other than this one) that this posting looks like a repost of."""
+def detect(job: Job, registry: dict[str, list[dict]], now: datetime | None = None) -> list[str]:
+    """Earlier job ids (other than this one, seen in the last WINDOW_DAYS) that this posting
+    looks like a repost of."""
     key = client_key(job)
     if not key:
         return []
     toks = title_tokens(job.title)
+    since = ((now or datetime.now(timezone.utc)) - timedelta(days=WINDOW_DAYS)).isoformat()
     return [e["job"] for e in registry.get(key, [])
-            if e["job"] != job.id and similarity(toks, e["title"]) >= SIMILARITY]
+            if e["job"] != job.id and e.get("seen", "") >= since and similarity(toks, e["title"]) >= SIMILARITY]
+
+
+ALERTED = {"announced", "published", "review_alerted", "drafted"}
+
+
+def dedupe(scored: list, st, block) -> list[str]:
+    """No redundant alerts: a repost of a job we already alerted, or a near-duplicate of a better job in
+    this same run, is not alerted again (it is not penalised either: it just does not reach Slack).
+    ``block(sj, reason)`` demotes a job (quota._block)."""
+    notes: list[str] = []
+    kept: list = []
+    for sj in sorted(scored, key=lambda s: -s.score):
+        alertable = sj.passes or (sj.policy is not None and sj.policy.verdict == "review")
+        if not alertable or st.is_seen(sj.job.id):
+            continue
+        prior = [p for p in sj.reposted_from
+                 if (st.seen.get(p) or {}).get("stage") in ALERTED or (st.seen.get(p) or {}).get("notified")]
+        if prior:
+            block(sj, f"republicación de {prior[0]}, ya avisada: sin alerta nueva")
+            notes.append(f"{sj.job.id}: repost de {prior[0]} ya avisado")
+            continue
+        key, toks = client_key(sj.job), title_tokens(sj.job.title)
+        twin = next((k for k in kept if key and client_key(k.job) == key
+                     and similarity(toks, title_tokens(k.job.title)) >= SIMILARITY), None)
+        if twin is not None:
+            block(sj, f"casi igual a {twin.job.id} en esta corrida: sin alerta duplicada")
+            notes.append(f"{sj.job.id}: duplicado de {twin.job.id}")
+            continue
+        kept.append(sj)
+    return notes
 
 
 def register(registry: dict[str, list[dict]], job: Job, run: str, now: datetime | None = None) -> None:

@@ -7,6 +7,8 @@ Exploratory (strategic-expansion) lanes can never pass: at most review.
 
 from __future__ import annotations
 
+import re
+
 from .config import Config
 from .contracts import PolicyDecision
 from .models import ScoredJob
@@ -21,7 +23,7 @@ def _worse(a: str, b: str) -> str:
 def decide(sj: ScoredJob, cfg: Config, fit: float | None, exploratory: bool) -> PolicyDecision:
     p = cfg.policy
     lane = sj.primary_lane
-    lp = p.for_lane(lane)
+    lp = p.for_lane(lane, sj.assignee)
     j, c = sj.job, sj.job.client
     verdict, reasons = "pass", []
 
@@ -50,8 +52,12 @@ def decide(sj: ScoredJob, cfg: Config, fit: float | None, exploratory: bool) -> 
     elif lp.min_fixed or lp.min_rate:
         hit("unknown", "presupuesto no indicado")
 
+    # --- positioning fit required by the profile's policy (e.g. specialised video editing)
+    if lp.min_fit is not None and fit is not None and fit < lp.min_fit:
+        hit("review", f"encaje con el posicionamiento {fit:.2f} < {lp.min_fit:g} ({lane})")
+
     # --- competition, with exceptional-fit override
-    n = j.activity.proposals
+    n = proposals_estimate(j)
     if n is not None:
         if lp.max_proposals and n > lp.max_proposals:
             if fit is not None and fit >= p.exceptional_fit:
@@ -90,6 +96,45 @@ def decide(sj: ScoredJob, cfg: Config, fit: float | None, exploratory: bool) -> 
     mode = "exploratory" if exploratory else ("core" if fit is not None else "legacy")
     return PolicyDecision(verdict=verdict, reasons=reasons or ["pass: cumple la política"],
                           policy_version=p.version, lane_mode=mode)
+
+
+_TIER = re.compile(r"(\d+)\s*(?:to|-|–)\s*(\d+)")
+
+
+def proposals_estimate(job) -> float | None:
+    """Exact count when the plan shows it, else the middle of Upwork's tier ("10 to 15" -> 12.5)."""
+    a = job.activity
+    if a.proposals is not None:
+        return a.proposals
+    t = (a.proposals_tier or "").lower()
+    if not t:
+        return None
+    m = _TIER.search(t)
+    if m:
+        return (int(m.group(1)) + int(m.group(2))) / 2
+    nums = [int(x) for x in re.findall(r"\d+", t)]
+    if not nums:
+        return None
+    if "less" in t or "fewer" in t:
+        return nums[0] / 2
+    return float(nums[0])                           # "50+"
+
+
+def profile_floor_knockouts(sj: ScoredJob, cfg: Config) -> list[str]:
+    """Hard floors from the assigned person's own policy (fixed budget, hourly rate). They act in
+    every mode, like the lane floors in filters; competition and fit act only in verdicts."""
+    own = cfg.policy.person_lane(sj.primary_lane, sj.assignee)
+    if own is None:
+        return []
+    j, lane, who = sj.job, sj.primary_lane, sj.assignee
+    out = []
+    if own.min_fixed and j.budget_fixed and 1 < j.budget_fixed < own.min_fixed:
+        out.append(f"presupuesto ${j.budget_fixed:,.0f} bajo el mínimo acordado de {who} para {lane} "
+                   f"(${own.min_fixed:,.0f})")
+    top = j.rate_max or j.rate_min
+    if j.budget_fixed is None and top and own.min_rate and top < own.min_rate:
+        out.append(f"tarifa ${top:g}/h bajo el mínimo acordado de {who} para {lane} (${own.min_rate:g}/h)")
+    return out
 
 
 def cap_exploratory(scored: list[ScoredJob], limit: int | None) -> None:

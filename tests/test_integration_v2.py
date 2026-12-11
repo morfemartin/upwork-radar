@@ -77,7 +77,8 @@ def test_two_runs_same_day_end_to_end(tmp_path, monkeypatch):
     assert st.seen["m1"]["stage"] in ("announced", "published")
     assert {st.seen[j]["stage"] for j in ("ai0", "ai1")} == {"review_alerted"}
     n_posts = len(posts)
-    assert n_posts == 3 and sum("para revisión" in p["text"] for p in posts) == 2
+    # one brief message + ONE digest carrying both review items
+    assert n_posts == 2 and sum("2 oportunidades para revisión" in p["text"] for p in posts) == 1
     assert not out.exists() or not [p for p in out.rglob("*") if "ai" in p.name]   # no briefs for reviews
 
     run2 = _run(inbox, today + "110000Z", [

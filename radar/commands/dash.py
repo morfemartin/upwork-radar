@@ -8,7 +8,9 @@ from pathlib import Path
 
 import typer
 
+from .. import capability as capmod
 from .. import connects as connects_mod
+from ..config import load_config
 from .. import dashboard
 from ..contracts import Event, utcnow
 from ..events import EventLog
@@ -42,9 +44,18 @@ def register(app: typer.Typer) -> None:
                  monthly_budget: int = typer.Option(None, "--monthly-budget"),
                  export_totals: Path = typer.Option(None, "--export-totals",
                                                     help="Escribe solo los totales agregados (compartibles)"),
+                 config: str = typer.Option(os.environ.get("RADAR_CONFIG", "config"), "--config", "-c"),
                  events: Path = typer.Option(None, "--events",
                                              help="Registra sync_completed (solo conteo) en el log compartido")) -> None:
-        """Gasto y retorno de Connects de un perfil, con alertas. Solo lectura."""
+        """Gasto y retorno de Connects de un perfil, con alertas. Solo lectura (lee archivos guardados
+        por el titular; nunca llama a Upwork). Compartir totales exige su autorización escrita."""
+        if export_totals or events:
+            ctx = capmod.load_contexts(load_config(config))
+            pc = ctx.profiles.get(profile) if ctx else None
+            if pc is None or not pc.sync_authorized or pc.privacy_default != "S":
+                typer.echo(f"{profile} no ha autorizado compartir totales (sync_authorized: true y privacidad S "
+                           f"en su perfil). No se exporta nada.")
+                raise typer.Exit(2)
         seen = State(state).seen if Path(state).exists() else {}
         ps = connects_mod.attach_lanes(connects_mod.load_dir(proposals_dir, profile), seen)
         for k, g in connects_mod.summarize(ps, by=by).items():

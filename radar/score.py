@@ -21,7 +21,7 @@ from .filters import age_hours, knockouts
 from .lanes import classify, flags, matched
 from .models import Factor, Job, LaneHit, ScoredJob
 from . import reposts as repostmod
-from .policy import cap_exploratory, decide
+from .policy import cap_exploratory, decide, profile_floor_knockouts
 from .route import route
 
 V2_WEIGHTS = {"capability_fit": 1.6, "commercial_potential": 1.2, "client_risk": 1.0}
@@ -262,7 +262,7 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
     if feat.client_risk or feat.policy_verdicts:
         fp = fingerprint(job)
         reposts_n = len((reposts or {}).get(fp, ()))
-        prior = repostmod.detect(job, history) if history else []
+        prior = repostmod.detect(job, history, now) if history else []
         risk, reasons = risk_index(job, reposts_n, prior)
         if feat.client_risk:
             factors.append(Factor(name="client_risk", value=round(1 - risk, 3),
@@ -300,6 +300,9 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
             if f_id:
                 strengths[ident.id] = (f_id["value"], f"{f_id['level_es']} · {f_id['explanation']}")
     route(sj, base, cfg, strengths)
+    for k in profile_floor_knockouts(sj, cfg):       # the assigned person's own floors
+        if k not in sj.knockouts:
+            sj.knockouts.append(k)
     own_fit, own_analog = best_analog(job, lanes, cfg, identity=sj.identity)
     if own_analog != analog_id:
         sj.analog_id = own_analog
@@ -325,7 +328,7 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
         if feat.team_combos:
             sj.combo = capmod.suggest_combo(lanes, ctxs)
 
-    legacy = (not ko and sj.score >= cfg.weights.notify_threshold
+    legacy = (not sj.knockouts and sj.score >= cfg.weights.notify_threshold
               and (job.has_details or not cfg.weights.require_details))
     if feat.policy_verdicts:
         cap_value = sj.capability["value"] if sj.capability else None

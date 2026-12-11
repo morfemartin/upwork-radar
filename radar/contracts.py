@@ -156,6 +156,8 @@ class ProfileContext(BaseModel):
     positioning: list[PositioningLine] = Field(default_factory=list)
     rate_anchor: float | None = None
     privacy_default: Privacy = "S"
+    # the holder's own written consent to share aggregate outcome totals (read-only sync). Off by default.
+    sync_authorized: bool = False
     sources: list[str] = Field(default_factory=list)              # snapshot files this was built from
     updated: str | None = None
 

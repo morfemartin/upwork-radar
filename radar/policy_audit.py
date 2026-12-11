@@ -18,7 +18,7 @@ from .capability import load_contexts
 from .config import Config, LanePolicy
 
 OK, DIFF, NOPOLICY, PENDING = "OK", "DISCREPANCIA", "SIN POLÍTICA ESCRITA", "PENDIENTE"
-_FIELDS = ("min_fixed", "review_fixed", "min_rate", "review_rate")
+_FIELDS = ("min_fixed", "review_fixed", "min_rate", "review_rate", "max_proposals", "review_proposals", "min_fit")
 
 
 @dataclass
@@ -62,7 +62,48 @@ def audit(cfg: Config, agreed: dict) -> list[Finding]:
                                f"configurado {lc.min_budget} · acordado {written['min_fixed']} "
                                "(respaldo si policy.yaml no define el carril)", src))
     out += _audit_strategies(cfg, rules)
-    out += _audit_profiles(cfg, rules)
+    out += _audit_profiles(cfg, rules, agreed.get("profiles") or {})
+    out += _audit_person_policies(cfg, agreed.get("profiles") or {})
+    out += _audit_routing(cfg)
+    return out
+
+
+def _audit_person_policies(cfg: Config, people: dict) -> list[Finding]:
+    """policy.yaml `profiles` (a person's own policy) against that person's written decision."""
+    out: list[Finding] = []
+    for person in sorted(set(cfg.policy.profiles) | set(people)):
+        rule = people.get(person) or {}
+        src = "; ".join(rule.get("sources") or [])
+        written = rule.get("lanes") or {}
+        mine = cfg.policy.profiles.get(person) or {}
+        for lane in sorted(set(written) | set(mine)):
+            want, have = written.get(lane) or {}, mine.get(lane)
+            for f in _FIELDS:
+                w, h = want.get(f), getattr(have, f) if have is not None else None
+                if w is None and h is None:
+                    continue
+                where = f"policy.yaml · profiles.{person}.{lane}.{f}"
+                if w is None:
+                    out.append(Finding(NOPOLICY, where, f"{h}: confirmar con {person}"))
+                else:
+                    out.append(Finding(OK if _eq(h, w) else DIFF, where, f"configurado {h} · acordado {w}", src))
+    return out
+
+
+def _audit_routing(cfg: Config) -> list[Finding]:
+    """A personal (freelancer) profile sends only through its holder."""
+    out: list[Finding] = []
+    ctx = load_contexts(cfg)
+    for ident in cfg.profiles.identities:
+        if ident.via != "freelancer":
+            continue
+        owner = ctx.owner(ident.id) if ctx else None
+        where = f"profiles.yaml · {ident.id}.sender"
+        if owner is None:
+            out.append(Finding(NOPOLICY, where, "perfil personal sin titular en knowledge/profiles"))
+        else:
+            out.append(Finding(OK if ident.sender == owner else DIFF, where,
+                               f"envía {ident.sender} · titular {owner} (el envío es del titular)"))
     return out
 
 
@@ -86,7 +127,7 @@ def _audit_strategies(cfg: Config, rules: dict) -> list[Finding]:
     return out
 
 
-def _audit_profiles(cfg: Config, rules: dict) -> list[Finding]:
+def _audit_profiles(cfg: Config, rules: dict, people: dict | None = None) -> list[Finding]:
     out: list[Finding] = []
     ctx = load_contexts(cfg)
     if ctx is None:
@@ -96,7 +137,10 @@ def _audit_profiles(cfg: Config, rules: dict) -> list[Finding]:
             if line.min_budget is None:
                 continue
             for lane in line.lanes:
-                rule = rules.get(lane) or {}
+                own = (((people or {}).get(person) or {}).get("lanes") or {}).get(lane)
+                rule = {**(rules.get(lane) or {}), **({"search_min": own["min_fixed"],
+                                                       "sources": (people[person].get("sources") or [])}
+                                                      if own and own.get("min_fixed") else {})}
                 where = f"perfil {person} · línea {n} ({line.kind}) · {lane}.min_budget"
                 want = rule.get("search_min", rule.get("min_fixed"))
                 if want is None:

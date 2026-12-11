@@ -22,7 +22,7 @@ from .config import load_config
 from .ingest import failed_files, ingest_dir
 from .lint import lint_many
 from .models import Job, ScoredJob
-from .notify import build_message, post
+from .notify import build_message, build_review_digest, post
 from .score import score_all
 from . import quota
 from . import reposts as repostmod
@@ -102,6 +102,8 @@ def score(run: Path, config: str = ConfigOpt, state: str = StateOpt) -> None:
     cfg = load_config(config)
     st = State(state)
     scored = [s for s in score_all(_jobs(run), cfg, history=st.clients) if not st.is_seen(s.job.id)]
+    for note in repostmod.dedupe(scored, st, quota._block):   # no second alert for the same need
+        typer.echo(f"REPOST {note}")
     for note in quota.apply(scored, st, cfg):       # daily / monthly caps, counted from alerts really sent
         typer.echo(f"TOPE {note}")
     scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -s.score))
@@ -179,8 +181,7 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
                 ok = False
                 typer.echo(f"UNCERTAIN {job_id}: {exc}")
             st.outbox_done(job_id, ok)
-            if ok:
-                quota.record(st, sj, cfg, "brief")
+            quota.record(st, sj, cfg, "brief")    # uncertain posts count too: caps never overflow
             st.mark(job_id, notified=ok, score=sj.score, probability=sj.probability, lane=sj.primary_lane,
                     identity=sj.identity, assignee=sj.assignee, lint_ok=r.ok, brief=str(path), run=str(run),
                     stage=("published" if drafted else "announced") if ok else "uncertain")
@@ -192,24 +193,30 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
         # review alerts (policy verdicts only): no brief, no draft; a human decides
         reviews = [s for s in by_id.values() if s.policy is not None and s.policy.verdict == "review"
                    and not st.is_seen(s.job.id) and st.outbox(s.job.id) not in ("pending", "uncertain")]
-        for sj in sorted(reviews, key=lambda s: -s.score)[:cfg.weights.max_review_alerts]:
-            msg = build_message(sj, cfg, None, None, stage="review")
+        batch = sorted(reviews, key=lambda s: -s.score)[:cfg.weights.max_review_alerts]
+        # several review items in one run go out as ONE digest message (Slack is not flooded)
+        groups = [batch] if len(batch) >= cfg.weights.review_digest_min else [[x] for x in batch]
+        for group in groups:
+            msg = (build_review_digest(group, cfg) if len(group) > 1
+                   else build_message(group[0], cfg, None, None, stage="review"))
             if dry_run:
                 typer.echo(msg["text"] + "\n---")
                 continue
-            st.outbox_begin(sj.job.id, "review")
+            for sj in group:
+                st.outbox_begin(sj.job.id, "review")
             st.save()
             try:
                 post(msg)
                 ok = True
             except Exception as exc:
                 ok = False
-                typer.echo(f"UNCERTAIN {sj.job.id}: {exc}")
-            st.outbox_done(sj.job.id, ok)
-            st.mark(sj.job.id, notified=ok, score=sj.score, lane=sj.primary_lane, identity=sj.identity,
-                    assignee=sj.assignee, run=str(run), stage="review_alerted" if ok else "uncertain",
-                    verdict="review", policy_version=sj.policy.policy_version)
-            if ok:
+                typer.echo(f"UNCERTAIN revisión {', '.join(x.job.id for x in group)}: {exc}")
+            for sj in group:
+                st.outbox_done(sj.job.id, ok)
+                st.mark(sj.job.id, notified=ok, score=sj.score, lane=sj.primary_lane, identity=sj.identity,
+                        assignee=sj.assignee, run=str(run), stage="review_alerted" if ok else "uncertain",
+                        verdict="review", policy_version=sj.policy.policy_version,
+                        digest=len(group) > 1)
                 quota.record(st, sj, cfg, "review")
             st.save()
             sent += ok

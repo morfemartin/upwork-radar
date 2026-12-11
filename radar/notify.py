@@ -52,6 +52,30 @@ def build_message(sj: ScoredJob, cfg: Config, brief_url: str | None, lint: LintR
     return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}
 
 
+def build_review_digest(items: list[ScoredJob], cfg: Config) -> dict:
+    """One Slack message for several review items: a line each, people tagged once."""
+    tags = []
+    for sj in items:
+        person = cfg.profiles.people[sj.assignee]
+        tag = f"<@{person.slack_id}>" if person.slack_id else f"@{person.name}"
+        if tag not in tags:
+            tags.append(tag)
+    lines = [f"{' '.join(tags)} 🔍 *{len(items)} oportunidades para revisión* (sin ficha ni borrador; decide una persona)"]
+    for n, sj in enumerate(items, 1):
+        j = sj.job
+        budget = f"${j.budget_fixed:,.0f} fijo" if j.budget_fixed else (
+            f"${j.rate_min or '?'}–{j.rate_max or '?'}/h" if (j.rate_min or j.rate_max) else "sin presupuesto")
+        mode = " · exploratorio" if sj.policy and sj.policy.lane_mode == "exploratory" else ""
+        why = "; ".join(r.split(": ", 1)[-1] for r in (sj.policy.reasons if sj.policy else [])
+                        if r.startswith(("review", "unknown")))[:160]
+        ident = next(i for i in cfg.profiles.identities if i.id == sj.identity)
+        lines.append(f"{n}. *{sj.score:.0f}* · {sj.primary_lane}{mode} · {budget} · <{j.url}|{j.title}>\n"
+                     f"    {ident.label} · {why}")
+    lines.append("Responde en hilo con el número: ✅ seguir · ❌ descartar · 👀 vigilar · 🔍 investigar")
+    text = "\n".join(lines)
+    return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}
+
+
 def post(payload: dict, webhook_url: str | None = None, timeout: float = 15.0) -> None:
     url = webhook_url or os.environ.get("SLACK_WEBHOOK_URL")
     if not url:

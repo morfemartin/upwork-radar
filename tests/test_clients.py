@@ -28,6 +28,9 @@ def test_fingerprint_and_repost_index():
     b = _job("b", country="US", total_spent=6000, jobs_posted=4, rating=4.8)
     new = _job("c", country="US")
     assert fingerprint(a) == fingerprint(b) == "US|1k-10k|4|4.8"
-    idx = repost_index([a, b, new])
+    a.title = b.title = new.title = "Shopify landing page redesign"
+    other = _job("d", country="US", total_spent=5500, jobs_posted=4, rating=4.8)
+    other.title = "Logo for a coffee brand"                  # same client, different job: not a repost
+    idx = repost_index([a, b, new, other])
     assert idx[fingerprint(a)] == {"a", "b"} and fingerprint(new) not in idx
     assert spent_bucket(None) == "0" and spent_bucket(200000) == "100k+"

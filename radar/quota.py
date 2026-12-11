@@ -41,15 +41,17 @@ def exploratory_limits(cfg: Config) -> dict[str, int]:
     return limits
 
 
-def used(st: State, lane: str, *, day: str | None = None, month: str | None = None,
-         mode: str | None = None) -> int:
+def used(st: State, lane: str | None, *, day: str | None = None, month: str | None = None,
+         mode: str | None = None, kind: str | None = None) -> int:
+    """Alerts charged to the ledger; ``lane=None`` counts every lane."""
     n = 0
     for d, entries in st.alerts.items():
         if day and d != day:
             continue
         if month and not d.startswith(month):
             continue
-        n += sum(1 for e in entries if e.get("lane") == lane and (mode is None or e.get("mode") == mode))
+        n += sum(1 for e in entries if (lane is None or e.get("lane") == lane)
+                 and (mode is None or e.get("mode") == mode) and (kind is None or e.get("kind") == kind))
     return n
 
 
@@ -81,6 +83,7 @@ def apply(scored: list[ScoredJob], st: State, cfg: Config, now: datetime | None 
     daily = exploratory_limits(cfg)
     taken_day: dict[str, int] = {}
     taken_month: dict[str, int] = {}
+    review_left = cfg.weights.max_review_per_day - used(st, None, day=day, kind="review")
     notes: list[str] = []
     for sj in sorted(scored, key=lambda s: -s.score):
         lane = sj.primary_lane
@@ -101,11 +104,18 @@ def apply(scored: list[ScoredJob], st: State, cfg: Config, now: datetime | None 
                 notes.append(f"{sj.job.id}: tope mensual {lane}")
                 continue
             taken_month[lane] = taken_month.get(lane, 0) + 1
+        if not sj.passes and sj.policy is not None and sj.policy.verdict == "review":
+            if review_left <= 0:
+                _block(sj, f"tope diario de revisiones alcanzado ({cfg.weights.max_review_per_day}/día)")
+                notes.append(f"{sj.job.id}: tope diario de revisiones")
+                continue
+            review_left -= 1
     return notes
 
 
 def record(st: State, sj: ScoredJob, cfg: Config, kind: str, now: datetime | None = None) -> None:
-    """Charge one sent alert to the ledger (called by notify after a successful post)."""
+    """Charge one alert to the ledger. notify calls it after every post attempt, also an uncertain
+    one (it may have reached Slack): a cap is never exceeded because of a timeout."""
     day = _day(now)
     st.alerts.setdefault(day, []).append({
         "job": sj.job.id, "lane": sj.primary_lane, "kind": kind,

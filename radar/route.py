@@ -44,6 +44,10 @@ def route(sj: ScoredJob, base_score: float, cfg: Config,
 
     ident = next(i for i in p.identities if i.id == best.identity)
     lane = sj.primary_lane
+    if p.holder_routing and ident.via == "freelancer":
+        # a personal profile sends only through its holder: the holder is tagged, whatever the lane
+        sj.assignee = ident.sender
+        return
     sj.assignee = p.lane_assignee.get(lane, None) if lane else None
     if sj.assignee is None:
         sj.assignee = ident.sender if ident.sender in p.lane_assignee.values() else p.default_assignee

@@ -77,7 +77,15 @@ def test_cli_build_and_connects(tmp_path):
                             "--inbox", str(inbox), "--learnings", str(tmp_path / "none")])
     assert r.exit_code == 0 and out.exists()
     totals = tmp_path / "totals.json"
-    r = runner.invoke(app, ["dash", "connects", str(ROOT / "tests" / "fixtures" / "proposals"), "--profile", "ana",
-                            "--state", str(state), "--export-totals", str(totals)])
+    shutil.copytree(ROOT / "examples" / "config_v2", tmp_path / "c" / "config_v2")
+    shutil.copytree(ROOT / "examples" / "knowledge", tmp_path / "c" / "knowledge")
+    cfg = str(tmp_path / "c" / "config_v2")
+    args = ["dash", "connects", str(ROOT / "tests" / "fixtures" / "proposals"), "--profile", "ana",
+            "--state", str(state), "--export-totals", str(totals), "-c", cfg]
+    r = runner.invoke(app, args)                  # no written authorization from the holder: nothing leaves
+    assert r.exit_code == 2 and not totals.exists()
+    (tmp_path / "c" / "knowledge" / "profiles" / "ana.yaml").write_text(
+        "person: ana\nidentities: []\nprivacy_default: S\nsync_authorized: true\n")
+    r = runner.invoke(app, args)
     assert r.exit_code == 0 and "ALERTA" in r.stdout
     assert json.loads(totals.read_text())["ana"]["connects"] == 68

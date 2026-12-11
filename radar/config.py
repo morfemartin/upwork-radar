@@ -46,6 +46,12 @@ class LanesConfig(BaseModel):
     full_mode_terms: list[str] = Field(default_factory=list)
     deferred_start: list[str] = Field(default_factory=list)  # 'just collecting quotes' signals
     roles: "RolesConfig" = Field(default_factory=lambda: RolesConfig())
+    # main deliverable -> lane. The deliverable the title asks for (earliest in the title) decides the
+    # primary lane over topic words: "Clothing Brand Logo" is a logo (branding), not a tech pack.
+    deliverables: dict[str, str] = Field(default_factory=dict)
+    # deliverables that are a SERVICE applied to an object ("embroidery digitizing" of a logo): when the
+    # title names one, it is what is bought, whatever object follows
+    services: list[str] = Field(default_factory=list)
 
 
 class RolesConfig(BaseModel):
@@ -98,7 +104,9 @@ class WeightsConfig(BaseModel):
     require_details: bool = True         # a job needs its `get` (client record) to pass
     shortlist_limit: int = 15            # max `get` calls per run
     max_briefs: int = 5                  # max proposals drafted (and notified) per run, best first
-    max_review_alerts: int = 3           # max "para revisión" alerts per run (policy verdicts only)
+    max_review_alerts: int = 3           # max "para revisión" items per run (policy verdicts only)
+    max_review_per_day: int = 12         # max review items per UTC day, counted from the alert ledger
+    review_digest_min: int = 2           # from this many review items in one run: one digest message
     shortlist_margin: float = 15.0       # points below threshold still worth a `get`
 
 
@@ -123,6 +131,7 @@ class ProfilesConfig(BaseModel):
     lane_assignee: dict[str, str] = Field(default_factory=dict)  # lane -> person
     default_assignee: str
     identity_floor: float = 0.6          # score multiplier floor: floor + (1-floor) * strength
+    holder_routing: bool = False         # a personal (freelancer) identity is always tagged to its sender
 
 
 class PortfolioItem(BaseModel):
@@ -185,6 +194,7 @@ class LanePolicy(BaseModel):
     review_proposals: int | None = None
     disabled: bool | None = None         # lane switched off by a strategy overlay: reject
     monthly_cap: int | None = None       # max alerts per month in this lane (strategy overlay)
+    min_fit: float | None = None         # capability fit under this: review (positioning fit required)
 
 
 class PolicyConfig(BaseModel):
@@ -198,11 +208,20 @@ class PolicyConfig(BaseModel):
     review_risk: float = 0.45
     exceptional_fit: float = 0.9         # capability fit that overrides crowding
 
-    def for_lane(self, lane: str | None) -> LanePolicy:
+    # person -> lane -> overrides: a profile's own commercial policy (applies to jobs assigned to them)
+    profiles: dict[str, dict[str, LanePolicy]] = Field(default_factory=dict)
+
+    def for_lane(self, lane: str | None, person: str | None = None) -> LanePolicy:
         base = self.default.model_dump()
         if lane and lane in self.lanes:
             base.update({k: v for k, v in self.lanes[lane].model_dump().items() if v is not None})
+        own = self.person_lane(lane, person)
+        if own is not None:
+            base.update({k: v for k, v in own.model_dump().items() if v is not None})
         return LanePolicy(**base)
+
+    def person_lane(self, lane: str | None, person: str | None) -> LanePolicy | None:
+        return (self.profiles.get(person) or {}).get(lane) if (lane and person) else None
 
 
 class Config(BaseModel):
@@ -279,6 +298,12 @@ def _cross_check(cfg: Config) -> None:
     for lane, person in cfg.profiles.lane_assignee.items():
         if lane not in lanes or person not in cfg.profiles.people:
             raise ValueError(f"lane_assignee {lane}->{person} references unknown lane or person")
+    for person, lanes_ in cfg.policy.profiles.items():
+        if person not in cfg.profiles.people:
+            raise ValueError(f"policy profile {person!r} not in people")
+    for term, lane in cfg.lanes.deliverables.items():
+        if lane not in lanes and not (cfg.root and (Path(cfg.root) / "lanes.exploratory.yaml").exists()):
+            raise ValueError(f"deliverable {term!r} -> unknown lane {lane!r}")
     if cfg.profiles.default_assignee not in cfg.profiles.people:
         raise ValueError("default_assignee not in people")
     ids = [i.id for i in cfg.portfolio.items]

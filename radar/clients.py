@@ -39,12 +39,25 @@ def fingerprint(job: Job) -> str:
 
 
 def repost_index(jobs: Iterable[Job]) -> dict[str, set[str]]:
-    """fingerprint -> job ids. Only fingerprints with a record are meaningful (new accounts collide)."""
-    idx: dict[str, set[str]] = defaultdict(set)
+    """fingerprint -> ids of jobs in this batch that repeat another one from the same client
+    (similar title). Different jobs from one client are not reposts. Only fingerprints with a
+    record are meaningful (new accounts collide)."""
+    from .reposts import SIMILARITY, similarity, title_tokens
+    groups: dict[str, list[Job]] = defaultdict(list)
     for j in jobs:
         if (j.client.jobs_posted or 0) >= 2 or (j.client.total_spent or 0) > 0:
-            idx[fingerprint(j)].add(j.id)
+            groups[fingerprint(j)].append(j)
+    idx: dict[str, set[str]] = defaultdict(set)
+    for fp, js in groups.items():
+        toks = {j.id: title_tokens(j.title) for j in js}
+        for a in js:
+            for b in js:
+                if a.id != b.id and similarity(toks[a.id], toks[b.id]) >= SIMILARITY:
+                    idx[fp].update((a.id, b.id))
     return idx
+
+
+GOOD_HIRER = 50          # hire rate (%) from which a repost is not penalised
 
 
 def risk_index(job: Job, repost_count: int = 0, reposted_from: list[str] | None = None) -> tuple[float, list[str]]:
@@ -78,13 +91,18 @@ def risk_index(job: Job, repost_count: int = 0, reposted_from: list[str] | None 
     if flags:
         r += min(0.3, 0.1 * len(flags))
         why.append("reseñas con alertas: " + ", ".join(flags[:3]))
-    if reposted_from:
-        # the same client posted this job before and it is still open: the first round did not hire
-        r += 0.15
-        why.append(f"republicación de {len(reposted_from)} job(s) anterior(es) sin contratar")
-    elif repost_count >= 2:
-        r += 0.1
-        why.append(f"publicó {repost_count} jobs similares (posible repost)")
+    evidence = len(reposted_from or []) or max(0, repost_count - 1)
+    if evidence:
+        # a repost is a risk signal only when the client does not usually hire: a client who hires most
+        # of what it posts may simply be posting similar work again
+        if c.hire_rate is not None and c.hire_rate >= GOOD_HIRER:
+            why.append(f"posible republicación ({evidence}); sin penalización: contrata el {c.hire_rate:g}% de sus jobs")
+        elif reposted_from:
+            r += 0.15
+            why.append(f"republicación de {len(reposted_from)} job(s) anterior(es)")
+        else:
+            r += 0.1
+            why.append(f"publicó {repost_count} jobs casi iguales en esta corrida (posible repost)")
     return round(min(1.0, r), 3), why
 
 
