@@ -31,9 +31,9 @@ def register(app: typer.Typer) -> None:
                 out: Path = typer.Option(None, help="Write the proposal here (default: stdout)")) -> None:
         """Generate PROPOSED searches from each profile's positioning. Nothing is activated."""
         from ..config import load_config
-        from ..searchplan import load_contexts, propose_searches, to_yaml
+        from ..searchplan import load_agency, load_contexts, propose_searches, to_yaml
         cfg = load_config(config)
-        plan = propose_searches(load_contexts(contexts), cfg)
+        plan = propose_searches(load_contexts(contexts), cfg, agency=load_agency(contexts))
         text = to_yaml(plan)
         if out:
             out.write_text(text, encoding="utf-8")

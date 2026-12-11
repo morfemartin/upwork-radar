@@ -169,6 +169,7 @@ class Combo(BaseModel):
     lanes: list[str]
     level: EvidenceLevel
     evidence: list[str] = Field(default_factory=list)
+    queries: list[str] = Field(default_factory=list)   # discovery searches for this combination
     note: str = ""
 
 

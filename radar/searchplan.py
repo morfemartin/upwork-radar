@@ -53,13 +53,46 @@ def load_contexts(directory: str | Path) -> list[ProfileContext]:
     return out
 
 
-def _queries(lane: str, cfg, n: int = 2) -> list[str]:
+def _lane_terms(lane: str, cfg) -> dict[str, float]:
     lanes = getattr(cfg, "lanes", None)
     lc = lanes.lanes.get(lane) if lanes else None
-    if not lc or not lc.terms:
+    if lc and lc.terms:
+        return lc.terms
+    # proposing is not activating: exploratory lanes are read even while their flag is off
+    root = getattr(cfg, "root", None)
+    exp = Path(root) / "lanes.exploratory.yaml" if root else None
+    if exp and exp.exists():
+        lane_data = ((yaml.safe_load(exp.read_text(encoding="utf-8")) or {}).get("lanes") or {}).get(lane) or {}
+        return lane_data.get("terms") or {}
+    return {}
+
+
+def _norm(q: str) -> str:
+    return "".join(q.lower().split()).rstrip("s")
+
+
+def _queries(lane: str, cfg, n: int = 2) -> list[str]:
+    terms = _lane_terms(lane, cfg)
+    if not terms:
         return [lane.replace("_", " ")]
-    ranked = sorted(lc.terms.items(), key=lambda kv: (-kv[1], kv[0]))
-    return [t for t, _ in ranked[:n]]
+    out, seen = [], set()
+    for t, _ in sorted(terms.items(), key=lambda kv: (-kv[1], kv[0])):
+        if _norm(t) in seen:            # "tech pack" / "techpack" / "ai agents" are one search
+            continue
+        seen.add(_norm(t))
+        out.append(t)
+        if len(out) == n:
+            break
+    return out
+
+
+def load_agency(directory: str | Path):
+    from .contracts import AgencyContext
+    for f in sorted(Path(directory).glob("*.yaml")):
+        data = yaml.safe_load(f.read_text(encoding="utf-8")) or {}
+        if "agency" in data:
+            return AgencyContext(**data)
+    return None
 
 
 def _filters(lane: str, line: PositioningLine, cfg) -> dict:
@@ -76,7 +109,7 @@ def _filters(lane: str, line: PositioningLine, cfg) -> dict:
     return params
 
 
-def propose_searches(contexts: list[ProfileContext], cfg) -> list[dict]:
+def propose_searches(contexts: list[ProfileContext], cfg, agency=None) -> list[dict]:
     plan: list[dict] = []
     seen: set[tuple] = set()
     covered: set[str] = set()
@@ -100,7 +133,7 @@ def propose_searches(contexts: list[ProfileContext], cfg) -> list[dict]:
                 covered.add(lane)
                 if line.kind == "core" and lane not in core_lanes:
                     core_lanes.append(lane)
-                for q in _queries(lane, cfg, n=1 if exploratory else 2):
+                for q in _queries(lane, cfg, n=2):
                     params = {"query": q, **_filters(lane, line, cfg),
                               "limit": EXPLORATORY_LIMIT if exploratory else CORE_LIMIT}
                     if exploratory:
@@ -124,16 +157,19 @@ def propose_searches(contexts: list[ProfileContext], cfg) -> list[dict]:
             "line": "discovery", "for": [], "tags": ["discovery"], "status": "proposed",
             "why": "carril configurado sin posicionamiento explícito: medir demanda antes de decidir",
         })
-    # discovery 2: pairs of core lanes -> multi-skill jobs where the team combination is the edge
-    for i, a in enumerate(core_lanes):
-        for b in core_lanes[i + 1:]:
-            qa, qb = _queries(a, cfg, 1)[0], _queries(b, cfg, 1)[0]
+    # discovery 2: the agency's real combinations (validated or demonstrated) -> multi-skill jobs
+    # where the team, not one profile, is the competitive edge. Strategic combos are not searched yet.
+    for combo in (agency.combos if agency else []):
+        if combo.level == "strategic" or not combo.queries:
+            continue
+        for q in combo.queries:
             add({
-                "lane": f"{a}+{b}", "action": "search",
-                "params": {"query": f"{qa} {qb}", "sort": "recency", "verified_payment_only": True,
+                "lane": "+".join(combo.lanes[:3]), "action": "search",
+                "params": {"query": q, "sort": "recency", "verified_payment_only": True,
                            "proposals_max": DEFAULT_PROPOSALS_MAX, "limit": EXPLORATORY_LIMIT},
-                "line": "discovery", "for": [], "tags": ["discovery", "combo"], "status": "proposed",
-                "why": "combinación de carriles núcleo: ventaja colectiva",
+                "line": "discovery", "for": list(combo.members), "tags": ["discovery", "combo", combo.id],
+                "status": "proposed",
+                "why": f"combinación {combo.id} ({combo.level}): ventaja colectiva",
             })
     return plan
 

@@ -31,10 +31,33 @@ def test_propose_core_expansion_and_discovery(cfg):
                        and p["params"]["client_hires_min"] == 1 for p in exp)
     assert exp[0]["params"]["query"] == "ai systems"          # lane not configured: lane name as query
     disc = [p for p in plan if p["line"] == "discovery"]
-    assert any(p["lane"] == "motion_ui+web" for p in disc)
     assert not any(p["lane"] in ("motion_ui", "web") for p in disc)
+    assert not any("combo" in p["tags"] for p in disc)          # no agency given: no combo discovery
     text = to_yaml(plan)
     assert "Nothing here is active" in text and yaml.safe_load(text)["status"] == "proposed"
+
+
+def test_discovery_comes_from_real_agency_combos_only(cfg):
+    from radar.contracts import AgencyContext
+    agency = AgencyContext(agency="x", members=["rafnel", "martin"], combos=[
+        {"id": "saas_launch", "members": ["rafnel", "martin"], "lanes": ["motion_ui", "web"],
+         "level": "demonstrated", "queries": ["saas launch video"]},
+        {"id": "ai_ops", "members": ["rafnel"], "lanes": ["ai_systems"], "level": "strategic",
+         "queries": ["ai agents"]}])
+    plan = propose_searches([ProfileContext(**RAF)], cfg, agency=agency)
+    combos = [p for p in plan if "combo" in p["tags"]]
+    assert [p["params"]["query"] for p in combos] == ["saas launch video"]     # strategic combos not searched
+    assert combos[0]["for"] == ["rafnel", "martin"]
+
+
+def test_exploratory_queries_come_from_lanes_exploratory_file(tmp_path):
+    from radar.config import load_config
+    dst = tmp_path / "cfg"
+    shutil.copytree(ROOT / "examples" / "config", dst)
+    (dst / "lanes.exploratory.yaml").write_text(yaml.safe_dump({"lanes": {"ai_systems": {
+        "label": "AI", "priority": 0.5, "terms": {"agent orchestration": 5, "ai agent": 4, "ai agents": 4}}}}))
+    plan = propose_searches([ProfileContext(**RAF)], load_config(dst))
+    assert [p["params"]["query"] for p in plan if p["line"] == "expansion"] == ["agent orchestration", "ai agent"]
 
 
 def test_same_search_for_two_people_is_merged(cfg):
