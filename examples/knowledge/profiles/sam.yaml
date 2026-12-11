@@ -1,0 +1,9 @@
+person: sam
+identities: []
+capability:
+  techpack: {level: demonstrated, evidence: [apparel-techpack]}
+  web: {level: demonstrated, evidence: []}
+  ai_systems: {level: strategic}
+positioning:
+  - {kind: core, lanes: [web, motion_ui], weight: 0.7}
+  - {kind: expansion, lanes: [ai_systems], weight: 0.3, exploratory: true, max_alerts_per_day: 2}

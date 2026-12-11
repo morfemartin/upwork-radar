@@ -1,0 +1,11 @@
+person: alex
+identities: [alex_freelancer]
+credibility:
+  painting: {contracts: 9, reviews: 8, avg_rating: 5.0}
+  branding: {contracts: 2, reviews: 2, avg_rating: 5.0}
+capability:
+  motion_ui: {level: demonstrated, evidence: [saas-launch-video]}
+  branding: {level: validated, evidence: [brand-identity]}
+positioning:
+  - {kind: core, lanes: [motion_ui, web], weight: 0.8, note: "launch videos for SaaS"}
+  - {kind: core, lanes: [branding, painting], weight: 0.4}
