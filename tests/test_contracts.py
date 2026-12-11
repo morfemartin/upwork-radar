@@ -159,3 +159,16 @@ def test_run_time_and_replay_are_deterministic(tmp_path, cfg):
     assert r.exit_code == 0
     r = runner.invoke(app, ["replay", str(inbox), "-c", CFG, "--golden", str(golden)])
     assert r.exit_code == 0 and "0 diferencias" in r.stdout
+
+
+def test_exploratory_lanes_load_only_with_flag(tmp_path):
+    import yaml
+    src = ROOT / "examples" / "config"
+    dst = tmp_path / "cfg"
+    shutil.copytree(src, dst)
+    (dst / "lanes.exploratory.yaml").write_text(yaml.safe_dump({"lanes": {"ai_systems": {
+        "label": "AI systems", "priority": 0.5, "terms": {"ai agent": 4, "automation": 2}}}}))
+    assert "ai_systems" not in load_config(dst).lanes.lanes
+    (dst / "features.yaml").write_text("exploratory_lanes: true\n")
+    cfg = load_config(dst)
+    assert cfg.lanes.lanes["ai_systems"].exploratory is True

@@ -31,6 +31,7 @@ class LaneConfig(BaseModel):
     critical_missing: list[str] = Field(default_factory=list)
     minor_missing: list[str] = Field(default_factory=list)   # tools we don't use: penalty, not knockout
     min_budget: float = 0.0              # fixed budgets under half of this are knocked out
+    exploratory: bool = False            # strategic-expansion lane: never passes, review only
 
 
 class LanesConfig(BaseModel):
@@ -220,6 +221,15 @@ def load_config(root: str | Path) -> Config:
     optional = {n: _load(root / f"{n}.yaml") for n in ("searches", "features", "policy")
                 if (root / f"{n}.yaml").exists()}
     cfg = Config(**data, **optional, root=root)
+    exp = root / "lanes.exploratory.yaml"
+    if cfg.features.exploratory_lanes and exp.exists():
+        # strategic-expansion lanes only exist for the classifier when the flag is on,
+        # so adding them to the repo cannot change today's decisions
+        for name, lane in (_load(exp).get("lanes") or {}).items():
+            if name in cfg.lanes.lanes:
+                raise ValueError(f"exploratory lane {name} already defined in lanes.yaml")
+            cfg.lanes.lanes[name] = LaneConfig(**lane, exploratory=True) if "exploratory" not in lane \
+                else LaneConfig(**lane)
     _cross_check(cfg)
     return cfg
 
