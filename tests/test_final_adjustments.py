@@ -210,3 +210,95 @@ def test_uncertain_post_is_charged_to_the_ledger(tmp_path, monkeypatch):
     r = runner.invoke(app, ["notify", str(run), "-c", str(ROOT / "examples" / "config"), "--state", state])
     assert r.exit_code == 0
     assert quota.used(State(state), None) >= 1
+
+
+# --------------------------------------------------------------------------- routing: win now + grow
+
+def _routing_cfg(tmp_path, **routing):
+    cfg = load_config(_cfg(tmp_path))
+    for k, v in routing.items():
+        setattr(cfg.profiles.routing, k, v)
+    from radar.capability import load_contexts
+    return cfg, load_contexts(cfg)
+
+
+def _route(cfg, ctxs, s_agency, s_alex, collective=None, base=80):
+    from radar.route import route
+    sj = _sj("motion_ui", None, budget_fixed=2000)
+    route(sj, base, cfg, {"studio_agency": (s_agency, "agencia"), "alex_freelancer": (s_alex, "alex")},
+          ctxs, collective)
+    return sj
+
+
+def test_growth_picks_a_competitive_member_building_history(tmp_path):
+    # alex: motion demonstrated by portfolio, core line, no motion contracts yet -> growth 1.0
+    cfg, ctxs = _routing_cfg(tmp_path, growth_weight=0.25, max_sacrifice=0.10)
+    sj = _route(cfg, ctxs, s_agency=0.80, s_alex=0.74)
+    assert sj.identity == "alex_freelancer" and any("ruta de crecimiento" in w for w in sj.warnings)
+    # too large a sacrifice in the chance of winning: the commercial goal wins
+    sj = _route(cfg, ctxs, s_agency=0.95, s_alex=0.30)
+    assert sj.identity == "studio_agency" and not any("crecimiento" in w for w in sj.warnings)
+
+
+def test_without_routing_config_the_most_likely_identity_wins(tmp_path):
+    cfg, ctxs = _routing_cfg(tmp_path)
+    assert _route(cfg, ctxs, s_agency=0.80, s_alex=0.74).identity == "studio_agency"
+
+
+def test_growth_never_drops_a_job_under_the_alert_threshold(tmp_path):
+    cfg, ctxs = _routing_cfg(tmp_path, growth_weight=1.0, max_sacrifice=0.5)
+    thr = cfg.weights.notify_threshold
+    # base chosen so the agency clears the threshold and alex does not
+    sj = _route(cfg, ctxs, s_agency=1.0, s_alex=0.0, base=thr / (cfg.profiles.identity_floor + 0.4))
+    assert sj.identity == "studio_agency" and sj.score >= thr
+
+
+def test_agency_identity_carries_collective_credibility(tmp_path):
+    cfg, ctxs = _routing_cfg(tmp_path, agency_lift=0.5)
+    plain = _route(cfg, ctxs, s_agency=0.4, s_alex=0.6)
+    lifted = _route(cfg, ctxs, s_agency=0.4, s_alex=0.6, collective=0.9)
+    assert plain.identity == "alex_freelancer" and lifted.identity == "studio_agency"
+    assert "agencia +" in lifted.identity_options[0].reason
+
+
+def test_shared_line_policy_does_not_depend_on_the_sender(tmp_path):
+    cfg = load_config(_cfg(tmp_path))
+    for who in ("alex", "sam", None):
+        assert cfg.policy.for_lane("motion_ui", who).min_fixed == 400
+
+
+def test_equal_growth_never_relabels_the_commercial_choice(tmp_path, monkeypatch):
+    # two identities that grow the same history (e.g. a holder's freelancer and agency profiles):
+    # growth must not decide between them, nor flag a "growth route"
+    import radar.route as r
+    monkeypatch.setattr(r, "growth_value", lambda *a, **k: (0.5, "igual"))
+    cfg, ctxs = _routing_cfg(tmp_path, growth_weight=1.0, max_sacrifice=0.5)
+    sj = _route(cfg, ctxs, s_agency=0.802, s_alex=0.800)       # same rounded score: preference decides
+    assert sj.identity == "alex_freelancer" and not any("crecimiento" in w for w in sj.warnings)
+
+
+def test_shared_line_verdict_is_the_same_whoever_is_routed(tmp_path, monkeypatch):
+    # the competition/fit rules read the agency's collective fit, not the routed sender's
+    import radar.score as score
+    from radar.score import score_all
+    cfg = load_config(_cfg(tmp_path))
+    cfg.features.capability_scoring = cfg.features.policy_verdicts = True
+    # techpack: alex has no own evidence (fit 0.0), the agency does (0.6) -> the policy must read 0.6
+    job = Job(id="c", title="Tech pack for a hoodie", has_details=True, budget_fixed=500,
+              description="Tech pack with measurements, construction details and BOM for a hoodie.",
+              activity=Activity(proposals=60))
+    real_route, real_decide = score.route, score.decide
+    seen = {}
+    for forced in ("alex_freelancer", "studio_agency"):
+        def pinned(sj, base, c, strengths=None, ctxs=None, collective=None, _f=forced):
+            real_route(sj, base, c, None, None, None)
+            sj.identity = _f
+
+        def spy(sj, c, fit, exploratory, _f=forced):
+            d = real_decide(sj, c, fit, exploratory)
+            seen[_f] = (fit, d.verdict)
+            return d
+        monkeypatch.setattr(score, "route", pinned)
+        monkeypatch.setattr(score, "decide", spy)
+        score_all([job], cfg, now=DAY)
+    assert seen["alex_freelancer"] == seen["studio_agency"] and seen["alex_freelancer"][0] == 0.6

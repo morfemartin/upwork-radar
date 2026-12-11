@@ -299,7 +299,7 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
             f_id = capmod.identity_fit(ident, lanes, ctxs)
             if f_id:
                 strengths[ident.id] = (f_id["value"], f"{f_id['level_es']} · {f_id['explanation']}")
-    route(sj, base, cfg, strengths)
+    route(sj, base, cfg, strengths, ctxs if strengths else None, team_fit["value"] if team_fit else None)
     for k in profile_floor_knockouts(sj, cfg):       # the assigned person's own floors
         if k not in sj.knockouts:
             sj.knockouts.append(k)
@@ -331,7 +331,10 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
     legacy = (not sj.knockouts and sj.score >= cfg.weights.notify_threshold
               and (job.has_details or not cfg.weights.require_details))
     if feat.policy_verdicts:
-        cap_value = sj.capability["value"] if sj.capability else None
+        # a line's policy is the agency's, not the sender's: competition and fit rules read what
+        # Morfe Maison can deliver (collective fit), so the verdict never depends on who is routed
+        cap = team_fit or sj.capability
+        cap_value = cap["value"] if cap else None
         sj.policy = decide(sj, cfg, cap_value, exploratory)
         sj.passes = sj.policy.verdict == "pass"
     else:

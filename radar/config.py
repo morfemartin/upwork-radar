@@ -125,6 +125,16 @@ class Person(BaseModel):
     slack_id: str = ""
 
 
+class RoutingConfig(BaseModel):
+    """Two objectives when choosing the sending identity (needs the professional model):
+    win now (probability of hire) and grow each member's own Upwork history where they are competitive.
+    All zero = choose the most likely identity only (v1 behaviour)."""
+    agency_lift: float = 0.0             # share of the agency's collective credibility an agency identity carries
+    growth_weight: float = 0.0           # utility bonus for an identity whose holder is building history
+    max_sacrifice: float = 0.0           # max relative drop in probability accepted for growth (0.1 = 10%)
+    growth_target_contracts: int = 3     # contracts in a lane after which a member no longer "builds history"
+
+
 class ProfilesConfig(BaseModel):
     identities: list[Identity]
     people: dict[str, Person]
@@ -132,6 +142,7 @@ class ProfilesConfig(BaseModel):
     default_assignee: str
     identity_floor: float = 0.6          # score multiplier floor: floor + (1-floor) * strength
     holder_routing: bool = False         # a personal (freelancer) identity is always tagged to its sender
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
 
 
 class PortfolioItem(BaseModel):
