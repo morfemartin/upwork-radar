@@ -117,6 +117,8 @@ class Opportunity:
         if status not in RANK:
             self.anomalies.append(f"{source}: estado desconocido {status}")
             return
+        if status in _PIPELINE and RANK[status] <= RANK[self.status]:
+            return          # an echo of a pipeline step already passed (e.g. legacy import): not news
         if not can_move(self.status, status):
             self.anomalies.append(f"{source}: {self.status} -> {status} no es una transición válida")
             return
@@ -211,6 +213,9 @@ def derive(state: State | None = None, events: Iterable[Event] = ()) -> dict[str
     for e in sorted(events, key=lambda e: (e.ts, e.event_id)):
         if not e.job_id or e.type not in EVENT_STATUS:
             continue
+        if e.type == "brief_archived" and state is not None and e.job_id in state.seen \
+                and state.seen[e.job_id].get("stage") != "archived":
+            continue        # the archive was reverted (`unarchive`): the state is the authority here
         o = opps.get(e.job_id)
         if o is None:
             o = opps[e.job_id] = Opportunity(job_id=e.job_id, first_seen=e.ts, updated=e.ts)

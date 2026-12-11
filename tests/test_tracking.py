@@ -101,3 +101,13 @@ def test_archive_cli_dry_run_and_events(tmp_path):
     assert r.exit_code == 0 and "1 fichas restauradas" in r.stdout
     r = runner.invoke(app, ["track", "status", "--state", str(p)])
     assert r.exit_code == 0 and "announced: 3" in r.stdout
+
+
+def test_reverted_archive_events_do_not_resurrect_archived_status(tmp_path):
+    p = _state(tmp_path)
+    with State.open(p) as st:
+        ids = tracking.archive(st, "announced", older_than_days=3, now=NOW)
+        evs = tracking.archive_events(st, ids)
+    with State.open(p) as st:
+        tracking.unarchive(st, "archived_stale_pre_v2")
+    assert tracking.derive(State(p), evs)["a"].status == "announced"
