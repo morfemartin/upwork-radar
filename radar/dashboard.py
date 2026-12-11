@@ -250,7 +250,7 @@ def render(data: dict) -> str:
     ages = [b["age_days"] for b in backlog if b["age_days"] is not None]
     backlog_summary = (f"{len(backlog)} fichas pendientes · edad mediana {statistics.median(ages):.1f} días · "
                        f"máxima {max(ages):.1f} días") if ages else "Sin fichas pendientes."
-    backlog_tbl = _table(backlog[:15], [("job", "job"), ("stage", "etapa"), ("lane", "carril"),
+    backlog_tbl = "" if not backlog else _table(backlog[:15], [("job", "job"), ("stage", "etapa"), ("lane", "carril"),
                                         ("assignee", "responsable"), ("age_days", "días"), ("queued_runs", "corridas en cola")])
     if data["archived"]:
         archived = _bars(sorted(data["archived"].items(), key=lambda kv: -kv[1]))
