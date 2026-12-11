@@ -17,6 +17,18 @@ def age_hours(job: Job, now: datetime | None = None) -> float | None:
     return (now - pub).total_seconds() / 3600
 
 
+def off_target_role(job: Job, cfg: Config) -> str | None:
+    """The off-target role named in the title, unless the title also names a role we perform."""
+    roles = cfg.lanes.roles
+    if not roles.off_target:
+        return None
+    title = job.title.lower()
+    hit = matched(roles.off_target, title)
+    if hit and not matched(roles.ours, title):
+        return hit[0]
+    return None
+
+
 def knockouts(job: Job, lanes: list[LaneHit], cfg: Config, now: datetime | None = None) -> tuple[list[str], list[str]]:
     """Return (knockouts, warnings). Reasons are short Spanish strings for the Slack report."""
     ko: list[str] = []
@@ -44,12 +56,29 @@ def knockouts(job: Job, lanes: list[LaneHit], cfg: Config, now: datetime | None 
         crit = matched(cfg.lanes.lanes[lanes[0].lane].critical_missing, text)
         if crit:
             ko.append(f"pide una skill que no tenemos ({crit[0]})")
+    role = off_target_role(job, cfg)
+    if role:
+        ko.append(f"rol fuera de nuestras capacidades ({role})")
     if lanes:
-        floor = cfg.lanes.lanes[lanes[0].lane].min_budget
-        if floor and job.budget_fixed and 1 < job.budget_fixed < floor / 2:
-            ko.append(f"presupuesto ${job.budget_fixed:,.0f} muy bajo para {lanes[0].lane} (mínimo ${floor:,.0f})")
-        elif floor and job.budget_fixed and 1 < job.budget_fixed < floor:
-            warn.append(f"presupuesto ${job.budget_fixed:,.0f} bajo para {lanes[0].lane} (mínimo ${floor:,.0f}): proponer fases")
+        lane = lanes[0].lane
+        lp = cfg.policy.for_lane(lane)
+        if lp.min_fixed is not None or lp.review_fixed is not None:
+            # policy.yaml is the single source of commercial floors (agreed strategy)
+            if lp.min_fixed and job.budget_fixed and 1 < job.budget_fixed < lp.min_fixed:
+                ko.append(f"presupuesto ${job.budget_fixed:,.0f} bajo el mínimo acordado para {lane} (${lp.min_fixed:,.0f})")
+            elif lp.review_fixed and job.budget_fixed and 1 < job.budget_fixed < lp.review_fixed:
+                warn.append(f"presupuesto ${job.budget_fixed:,.0f} bajo para {lane} (objetivo ${lp.review_fixed:,.0f}): proponer fases")
+        else:
+            floor = cfg.lanes.lanes[lane].min_budget
+            if floor and job.budget_fixed and 1 < job.budget_fixed < floor / 2:
+                ko.append(f"presupuesto ${job.budget_fixed:,.0f} muy bajo para {lane} (mínimo ${floor:,.0f})")
+            elif floor and job.budget_fixed and 1 < job.budget_fixed < floor:
+                warn.append(f"presupuesto ${job.budget_fixed:,.0f} bajo para {lane} (mínimo ${floor:,.0f}): proponer fases")
+        # hourly floor only where the lane states one (the policy default belongs to the verdict layer)
+        lane_rate = cfg.policy.lanes[lane].min_rate if lane in cfg.policy.lanes else None
+        top = job.rate_max or job.rate_min
+        if job.budget_fixed is None and top and lane_rate and top < lane_rate:
+            ko.append(f"tarifa ${top:g}/h bajo el mínimo acordado para {lane} (${lane_rate:g}/h)")
         minor = matched(cfg.lanes.lanes[lanes[0].lane].minor_missing, text)
         if minor:
             warn.append(f"pide una herramienta que no usamos ({minor[0]})")

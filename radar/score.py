@@ -14,11 +14,17 @@ import math
 import re
 from datetime import datetime
 
+from . import capability as capmod
+from .clients import client_intel, fingerprint, repeat_potential, repost_index, risk_index
 from .config import Config
 from .filters import age_hours, knockouts
 from .lanes import classify, flags, matched
 from .models import Factor, Job, LaneHit, ScoredJob
+from . import reposts as repostmod
+from .policy import cap_exploratory, decide, profile_floor_knockouts
 from .route import route
+
+V2_WEIGHTS = {"capability_fit": 1.6, "commercial_potential": 1.2, "client_risk": 1.0}
 
 _LIST_ITEM = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+\S", re.MULTILINE)
 
@@ -162,11 +168,68 @@ def suggest_hook(flag_list: list[str], lanes: list[LaneHit], analog_fit: float) 
     return "E"
 
 
-def score_job(job: Job, cfg: Config, now: datetime | None = None) -> ScoredJob:
+def portfolio_matches(job: Job, lanes: list[LaneHit], cfg: Config, identity: str | None,
+                      ctxs, limit: int = 3) -> list[dict]:
+    """Top portfolio pieces the sending identity may cite, uploaded ones first."""
+    text = job.text.lower()
+    lane_strength = {h.lane: h.strength for h in lanes}
+    out = []
+    for item in cfg.portfolio.items:
+        if identity and item.identities and identity not in item.identities:
+            continue
+        lane_part = max((lane_strength.get(l, 0.0) for l in item.lanes), default=0.0)
+        tags = matched(item.tags, text)
+        v = 0.5 * lane_part + 0.5 * min(1.0, len(tags) / 3)
+        if not item.uploaded:
+            v *= cfg.portfolio.not_uploaded_factor
+        if v > 0:
+            level = capmod.evidence_level_of_item(item.id, ctxs)
+            out.append({"id": item.id, "name": item.name, "fit": round(v, 3), "uploaded": item.uploaded,
+                        "level": level, "level_es": capmod.LEVEL_ES[level], "tags": tags[:4]})
+    out.sort(key=lambda m: (not m["uploaded"], -m["fit"]))
+    return out[:limit]
+
+
+def commercial_potential(job: Job, lanes: list[LaneHit], cfg: Config, team_fit: dict | None,
+                         line_weight: float) -> tuple[float, str]:
+    """Value beyond the budget: size, repeat potential, expansion, strategic weight, proof."""
+    _, _, pay = f_pay_size(job, cfg)
+    size = 0.3 if pay is None else max(0.0, min(1.0, math.log10(max(pay, 1)) / math.log10(cfg.weights.pay_reference)))
+    repeat = repeat_potential(job)
+    expansion = {0: 0.0, 1: 0.3}.get(len(lanes), 1.0)
+    proof = 0.0
+    if team_fit:
+        proof = {"validated": 1.0, "demonstrated": 0.75, "strategic": 0.4}.get(team_fit.get("level"), 0.0)
+    v = 0.35 * size + 0.2 * repeat + 0.15 * expansion + 0.15 * line_weight + 0.15 * proof
+    note = (f"tamaño {size:.2f}, recompra {repeat:.2f}, ampliación {expansion:.2f}, "
+            f"línea {line_weight:.2f}, prueba {proof:.2f}")
+    return round(v, 3), note
+
+
+def _line_weight(lanes: list[LaneHit], ctxs) -> tuple[float, bool]:
+    """Strategic weight of the job's primary lane across the team, and whether it is exploratory."""
+    if not lanes or not ctxs:
+        return 0.0, False
+    best, exploratory = 0.0, False
+    for c in ctxs.profiles.values():
+        line = c.lane_line(lanes[0].lane)
+        if line:
+            w = line.weight * (1.0 if line.kind == "core" else 0.6)
+            if w > best:
+                best = w
+            exploratory = exploratory or line.exploratory
+    return round(best, 3), exploratory
+
+
+def score_job(job: Job, cfg: Config, now: datetime | None = None,
+              reposts: dict[str, set[str]] | None = None,
+              history: dict | None = None) -> ScoredJob:
     lanes = classify(job, cfg.lanes)
     ko, warn = knockouts(job, lanes, cfg, now)
     fl = flags(job, cfg.lanes)
     w = cfg.weights.weights
+    feat = cfg.features
+    ctxs = capmod.load_contexts(cfg)
 
     fit, analog_id = best_analog(job, lanes, cfg)
     if job.activity.proposals is not None and job.activity.proposals >= cfg.weights.crowded_proposals \
@@ -192,6 +255,32 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None) -> ScoredJob:
         Factor(name="lane_priority", value=v_lane, weight=w["lane_priority"],
                note=lanes[0].lane if lanes else "-"),
     ]
+
+    # ---- v2 intelligence (every block is behind its flag; all off = v1 behaviour)
+    risk = reasons = fp = None
+    reposts_n = 0
+    if feat.client_risk or feat.policy_verdicts:
+        fp = fingerprint(job)
+        reposts_n = len((reposts or {}).get(fp, ()))
+        prior = repostmod.detect(job, history, now) if history else []
+        risk, reasons = risk_index(job, reposts_n, prior)
+        if feat.client_risk:
+            factors.append(Factor(name="client_risk", value=round(1 - risk, 3),
+                                  weight=w.get("client_risk", V2_WEIGHTS["client_risk"]),
+                                  note="; ".join(reasons) or "sin alertas"))
+    team_fit = capmod.collective_fit(lanes, ctxs) if (ctxs and lanes) else None
+    line_weight, ctx_exploratory = _line_weight(lanes, ctxs)
+    if feat.capability_scoring and ctxs:
+        factors.append(Factor(name="capability_fit", value=team_fit["value"] if team_fit else 0.0,
+                              weight=w.get("capability_fit", V2_WEIGHTS["capability_fit"]),
+                              note=team_fit["explanation"] if team_fit else "sin contexto profesional"))
+    potential = None
+    if feat.commercial_potential:
+        potential, n_pot = commercial_potential(job, lanes, cfg, team_fit, line_weight)
+        factors.append(Factor(name="commercial_potential", value=potential,
+                              weight=w.get("commercial_potential", V2_WEIGHTS["commercial_potential"]),
+                              note=n_pot))
+
     total_w = sum(f.weight for f in factors)
     base = 100 * sum(f.value * f.weight for f in factors) / total_w
     if lanes and matched(cfg.lanes.lanes[lanes[0].lane].minor_missing, job.text.lower()):
@@ -202,7 +291,18 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None) -> ScoredJob:
     sj = ScoredJob(job=job, knockouts=ko, warnings=warn, lanes=lanes, flags=fl, factors=factors,
                    expected_pay=pay, analog_id=analog_id,
                    mode=decide_mode(job, lanes, cfg), hook_suggestion=suggest_hook(fl, lanes, fit))
-    route(sj, base, cfg)
+
+    strengths = None
+    if feat.capability_scoring and ctxs and lanes:
+        strengths = {}
+        for ident in cfg.profiles.identities:
+            f_id = capmod.identity_fit(ident, lanes, ctxs)
+            if f_id:
+                strengths[ident.id] = (f_id["value"], f"{f_id['level_es']} · {f_id['explanation']}")
+    route(sj, base, cfg, strengths, ctxs if strengths else None, team_fit["value"] if team_fit else None)
+    for k in profile_floor_knockouts(sj, cfg):       # the assigned person's own floors
+        if k not in sj.knockouts:
+            sj.knockouts.append(k)
     own_fit, own_analog = best_analog(job, lanes, cfg, identity=sj.identity)
     if own_analog != analog_id:
         sj.analog_id = own_analog
@@ -212,12 +312,50 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None) -> ScoredJob:
     if pay is not None:
         cost = (job.connects_cost or 16) * cfg.weights.connect_value_usd
         sj.expected_value = round(sj.probability * pay - cost, 2)
-    sj.passes = (not ko and sj.score >= cfg.weights.notify_threshold
-                 and (job.has_details or not cfg.weights.require_details))
+
+    exploratory = bool(lanes and cfg.lanes.lanes[lanes[0].lane].exploratory) or ctx_exploratory
+    if risk is not None:
+        sj.risk, sj.risk_reasons, sj.client_fingerprint = risk, reasons, fp
+        sj.reposted_from = prior
+        if prior:
+            sj.warnings.append(f"republicación de {', '.join(prior[:3])}")
+        sj.client_intel = client_intel(job, risk, reasons, fp, reposts_n)
+    sj.commercial_potential = potential
+    if ctxs and lanes:
+        ident = next(i for i in cfg.profiles.identities if i.id == sj.identity)
+        sj.capability = capmod.identity_fit(ident, lanes, ctxs) or team_fit
+        sj.portfolio_matches = portfolio_matches(job, lanes, cfg, sj.identity, ctxs)
+        if feat.team_combos:
+            sj.combo = capmod.suggest_combo(lanes, ctxs)
+
+    legacy = (not sj.knockouts and sj.score >= cfg.weights.notify_threshold
+              and (job.has_details or not cfg.weights.require_details))
+    if feat.policy_verdicts:
+        # a line's policy is the agency's, not the sender's: competition and fit rules read what
+        # Morfe Maison can deliver (collective fit), so the verdict never depends on who is routed
+        cap = team_fit or sj.capability
+        cap_value = cap["value"] if cap else None
+        sj.policy = decide(sj, cfg, cap_value, exploratory)
+        sj.passes = sj.policy.verdict == "pass"
+    else:
+        sj.passes = legacy
+    if exploratory:
+        sj.passes = False                # strategic-expansion lanes are review-only, always
+        if "carril exploratorio: solo revisión" not in sj.warnings:
+            sj.warnings.append("carril exploratorio: solo revisión")
     return sj
 
 
-def score_all(jobs: list[Job], cfg: Config, now: datetime | None = None) -> list[ScoredJob]:
-    scored = [score_job(j, cfg, now) for j in jobs]
+def score_all(jobs: list[Job], cfg: Config, now: datetime | None = None,
+              history: dict | None = None) -> list[ScoredJob]:
+    """``history``: the cross-run repost registry (``State.clients``); None = this batch only."""
+    feat = cfg.features
+    reposts = repost_index(jobs) if (feat.client_risk or feat.policy_verdicts) else None
+    scored = [score_job(j, cfg, now, reposts, history) for j in jobs]
+    if feat.policy_verdicts:
+        ctxs = capmod.load_contexts(cfg)
+        limits = [l.max_alerts_per_day for c in (ctxs.profiles.values() if ctxs else [])
+                  for l in c.positioning if l.exploratory and l.max_alerts_per_day is not None]
+        cap_exploratory(scored, min(limits) if limits else None)
     scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -s.score))
     return scored

@@ -8,6 +8,11 @@ A config directory holds:
   portfolio.yaml  real portfolio pieces (the only source analogs can come from)
   searches.yaml   searches the fetch agent runs (not used by the scorer itself)
   rules.yaml      proposal lint rules (word limits, banned phrases)
+
+Optional (v2, every feature off when absent):
+  features.yaml   feature flags; drafting and sending are hard-locked off
+  policy.yaml     pass/review/reject policy per lane, versioned
+  context dir     knowledge/profiles/*.yaml: the four-dimension professional model
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ class LaneConfig(BaseModel):
     critical_missing: list[str] = Field(default_factory=list)
     minor_missing: list[str] = Field(default_factory=list)   # tools we don't use: penalty, not knockout
     min_budget: float = 0.0              # fixed budgets under half of this are knocked out
+    exploratory: bool = False            # strategic-expansion lane: never passes, review only
 
 
 class LanesConfig(BaseModel):
@@ -39,6 +45,21 @@ class LanesConfig(BaseModel):
     flags: dict[str, list[str]] = Field(default_factory=dict)   # H1..H5
     full_mode_terms: list[str] = Field(default_factory=list)
     deferred_start: list[str] = Field(default_factory=list)  # 'just collecting quotes' signals
+    roles: "RolesConfig" = Field(default_factory=lambda: RolesConfig())
+    # main deliverable -> lane. The deliverable the title asks for (earliest in the title) decides the
+    # primary lane over topic words: "Clothing Brand Logo" is a logo (branding), not a tech pack.
+    deliverables: dict[str, str] = Field(default_factory=dict)
+    # deliverables that are a SERVICE applied to an object ("embroidery digitizing" of a logo): when the
+    # title names one, it is what is bought, whatever object follows
+    services: list[str] = Field(default_factory=list)
+
+
+class RolesConfig(BaseModel):
+    """Title-level role check. Lane terms say *what* a job is about ("landing pages"); the role in the
+    title says *who* the client is hiring ("Copywriter"). A title that names only roles we do not
+    perform is out of our capabilities even when its topic matches a lane."""
+    off_target: list[str] = Field(default_factory=list)   # roles we do not perform
+    ours: list[str] = Field(default_factory=list)         # roles we perform; any of them keeps the job
 
 
 class CountriesConfig(BaseModel):
@@ -83,6 +104,9 @@ class WeightsConfig(BaseModel):
     require_details: bool = True         # a job needs its `get` (client record) to pass
     shortlist_limit: int = 15            # max `get` calls per run
     max_briefs: int = 5                  # max proposals drafted (and notified) per run, best first
+    max_review_alerts: int = 3           # max "para revisión" items per run (policy verdicts only)
+    max_review_per_day: int = 12         # max review items per UTC day, counted from the alert ledger
+    review_digest_min: int = 2           # from this many review items in one run: one digest message
     shortlist_margin: float = 15.0       # points below threshold still worth a `get`
 
 
@@ -101,12 +125,24 @@ class Person(BaseModel):
     slack_id: str = ""
 
 
+class RoutingConfig(BaseModel):
+    """Two objectives when choosing the sending identity (needs the professional model):
+    win now (probability of hire) and grow each member's own Upwork history where they are competitive.
+    All zero = choose the most likely identity only (v1 behaviour)."""
+    agency_lift: float = 0.0             # share of the agency's collective credibility an agency identity carries
+    growth_weight: float = 0.0           # utility bonus for an identity whose holder is building history
+    max_sacrifice: float = 0.0           # max relative drop in probability accepted for growth (0.1 = 10%)
+    growth_target_contracts: int = 3     # contracts in a lane after which a member no longer "builds history"
+
+
 class ProfilesConfig(BaseModel):
     identities: list[Identity]
     people: dict[str, Person]
     lane_assignee: dict[str, str] = Field(default_factory=dict)  # lane -> person
     default_assignee: str
     identity_floor: float = 0.6          # score multiplier floor: floor + (1-floor) * strength
+    holder_routing: bool = False         # a personal (freelancer) identity is always tagged to its sender
+    routing: RoutingConfig = Field(default_factory=RoutingConfig)
 
 
 class PortfolioItem(BaseModel):
@@ -136,6 +172,69 @@ class RulesConfig(BaseModel):
     hook_types: list[str] = Field(default_factory=lambda: ["A", "B", "C", "D", "E"])
 
 
+LOCKED_OFF = ("auto_draft", "auto_send")
+
+
+class FeaturesConfig(BaseModel):
+    """Every new behaviour ships dark. Flags only switch on through a reviewed PR."""
+    policy_verdicts: bool = False        # pass/review/reject/unknown with reasons
+    capability_scoring: bool = False     # four-dimension professional model in score and routing
+    client_risk: bool = False            # Client Risk Index as a factor and policy input
+    commercial_potential: bool = False   # value beyond budget: repeat, expansion, strategic lane
+    exploratory_lanes: bool = False      # strategic-expansion lanes reach review (never pass)
+    team_combos: bool = False            # suggest member combinations for multi-lane jobs
+    dynamic_frequency: bool = False      # adapt search cadence to observed yield
+    slack_bot: bool = False              # chat.update + reactions; webhook stays as fallback
+    auto_draft: bool = False             # LOCKED: proposal drafting by agents
+    auto_send: bool = False              # LOCKED: proposal submission
+    context_dir: str | None = None       # where profile contexts live (relative to config dir)
+
+    def model_post_init(self, __context) -> None:
+        for name in LOCKED_OFF:
+            if getattr(self, name):
+                raise ValueError(f"feature {name} is locked off until the team approves it")
+
+
+class LanePolicy(BaseModel):
+    """Commercial protection per lane. Floors protect; they do not rank."""
+    min_fixed: float | None = None       # under this: reject
+    review_fixed: float | None = None    # between min and this: review
+    min_rate: float | None = None        # hourly max under this: reject
+    review_rate: float | None = None
+    max_proposals: int | None = None     # above: reject unless capability fit is exceptional
+    review_proposals: int | None = None
+    disabled: bool | None = None         # lane switched off by a strategy overlay: reject
+    monthly_cap: int | None = None       # max alerts per month in this lane (strategy overlay)
+    min_fit: float | None = None         # capability fit under this: review (positioning fit required)
+
+
+class PolicyConfig(BaseModel):
+    version: str = "0"
+    default: LanePolicy = Field(default_factory=LanePolicy)
+    lanes: dict[str, LanePolicy] = Field(default_factory=dict)
+    client_min_rating: float = 3.5       # with >= client_min_reviews reviews: reject
+    client_review_rating: float = 4.5
+    client_min_reviews: int = 1
+    max_risk: float = 0.7                # Client Risk Index above this: reject
+    review_risk: float = 0.45
+    exceptional_fit: float = 0.9         # capability fit that overrides crowding
+
+    # person -> lane -> overrides: a profile's own commercial policy (applies to jobs assigned to them)
+    profiles: dict[str, dict[str, LanePolicy]] = Field(default_factory=dict)
+
+    def for_lane(self, lane: str | None, person: str | None = None) -> LanePolicy:
+        base = self.default.model_dump()
+        if lane and lane in self.lanes:
+            base.update({k: v for k, v in self.lanes[lane].model_dump().items() if v is not None})
+        own = self.person_lane(lane, person)
+        if own is not None:
+            base.update({k: v for k, v in own.model_dump().items() if v is not None})
+        return LanePolicy(**base)
+
+    def person_lane(self, lane: str | None, person: str | None) -> LanePolicy | None:
+        return (self.profiles.get(person) or {}).get(lane) if (lane and person) else None
+
+
 class Config(BaseModel):
     lanes: LanesConfig
     countries: CountriesConfig
@@ -144,6 +243,8 @@ class Config(BaseModel):
     portfolio: PortfolioConfig
     rules: RulesConfig
     searches: dict = Field(default_factory=dict)
+    features: FeaturesConfig = Field(default_factory=FeaturesConfig)
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
     root: Path | None = None
 
 
@@ -159,10 +260,38 @@ def load_config(root: str | Path) -> Config:
     if missing:
         raise FileNotFoundError(f"config dir {root} is missing: {', '.join(m + '.yaml' for m in missing)}")
     data = {n: _load(root / f"{n}.yaml") for n in required}
-    searches = _load(root / "searches.yaml") if (root / "searches.yaml").exists() else {}
-    cfg = Config(**data, searches=searches, root=root)
+    optional = {n: _load(root / f"{n}.yaml") for n in ("searches", "features", "policy")
+                if (root / f"{n}.yaml").exists()}
+    cfg = Config(**data, **optional, root=root)
+    _apply_strategies(cfg, root / "strategy")
+    exp = root / "lanes.exploratory.yaml"
+    if cfg.features.exploratory_lanes and exp.exists():
+        # strategic-expansion lanes only exist for the classifier when the flag is on,
+        # so adding them to the repo cannot change today's decisions
+        for name, lane in (_load(exp).get("lanes") or {}).items():
+            if name in cfg.lanes.lanes:
+                raise ValueError(f"exploratory lane {name} already defined in lanes.yaml")
+            cfg.lanes.lanes[name] = LaneConfig(**lane, exploratory=True) if "exploratory" not in lane \
+                else LaneConfig(**lane)
     _cross_check(cfg)
     return cfg
+
+
+def _apply_strategies(cfg: Config, folder: Path) -> None:
+    """``strategy/<lane>.yaml`` holds named options for an open commercial decision and the one
+    that is ``active``. The active option overrides that lane's policy, so switching strategy is a
+    one-line change and never touches lanes.yaml (legacy scoring is unaffected)."""
+    if not folder.is_dir():
+        return
+    for f in sorted(folder.glob("*.yaml")):
+        data = _load(f)
+        active = data.get("active")
+        opt = (data.get("options") or {}).get(active)
+        if opt is None:
+            raise ValueError(f"{f.name}: active option {active!r} not in options")
+        fields = {k: v for k, v in opt.items() if k in LanePolicy.model_fields}
+        merged = {**(cfg.policy.lanes[f.stem].model_dump() if f.stem in cfg.policy.lanes else {}), **fields}
+        cfg.policy.lanes[f.stem] = LanePolicy(**merged)
 
 
 def _cross_check(cfg: Config) -> None:
@@ -180,6 +309,12 @@ def _cross_check(cfg: Config) -> None:
     for lane, person in cfg.profiles.lane_assignee.items():
         if lane not in lanes or person not in cfg.profiles.people:
             raise ValueError(f"lane_assignee {lane}->{person} references unknown lane or person")
+    for person, lanes_ in cfg.policy.profiles.items():
+        if person not in cfg.profiles.people:
+            raise ValueError(f"policy profile {person!r} not in people")
+    for term, lane in cfg.lanes.deliverables.items():
+        if lane not in lanes and not (cfg.root and (Path(cfg.root) / "lanes.exploratory.yaml").exists()):
+            raise ValueError(f"deliverable {term!r} -> unknown lane {lane!r}")
     if cfg.profiles.default_assignee not in cfg.profiles.people:
         raise ValueError("default_assignee not in people")
     ids = [i.id for i in cfg.portfolio.items]
