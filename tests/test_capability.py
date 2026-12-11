@@ -134,3 +134,21 @@ def test_old_scored_json_still_loads():
     from radar.models import ScoredJob
     s = ScoredJob(job=Job(id="1", title="t"))
     assert s.policy is None and s.portfolio_matches == []
+
+
+def test_cli_explain_and_profile_diff(tmp_path, monkeypatch):
+    import shutil
+    from typer.testing import CliRunner
+    from radar.cli import app
+    runner = CliRunner()
+    inbox = tmp_path / "20261115T190000Z"
+    shutil.copytree(ROOT / "tests" / "fixtures" / "raw", inbox / "raw")
+    assert runner.invoke(app, ["ingest", str(inbox)]).exit_code == 0
+    r = runner.invoke(app, ["explain", str(inbox), "1001", "-c", str(V2)])
+    assert r.exit_code == 0 and "veredicto pass" in r.stdout and "capacidad:" in r.stdout
+    assert runner.invoke(app, ["explain", str(inbox), "nope", "-c", str(V2)]).exit_code == 1
+    before = (V2 / "profiles.yaml").read_text()
+    r = runner.invoke(app, ["profile-diff", str(ROOT / "examples" / "knowledge" / "profiles"), "-c", str(V2)])
+    assert r.exit_code == 0 and "PROPUESTA" in r.stdout and "No se modificó ningún archivo" in r.stdout
+    assert "alex_freelancer.lane_strength.motion_ui" in r.stdout
+    assert (V2 / "profiles.yaml").read_text() == before
