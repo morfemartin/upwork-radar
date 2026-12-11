@@ -201,3 +201,30 @@ def test_atomic_write_keeps_normal_file_mode(tmp_path):
     umask = os.umask(0)
     os.umask(umask)
     assert (p.stat().st_mode & 0o777) == (0o666 & ~umask)
+
+
+def test_slack_bot_alert_is_reactable_end_to_end(tmp_path, monkeypatch):
+    """With slack_bot on, notify sends each job through the bot (its ts is stored) and a ✅ on that
+    message comes back as one decision event; with the flag off the webhook path is unchanged."""
+    import radar.cli as cli
+    import radar.slackbot as sb
+    run, state = _pipeline(tmp_path, monkeypatch)
+    cfg_dir = tmp_path / "cfg"
+    shutil.copytree(CFG, cfg_dir)
+    (cfg_dir / "features.yaml").write_text("slack_bot: true\n")
+    fake = sb.FakeTransport({"reactions.get": {"ok": True, "message": {"reactions": [
+        {"name": "white_check_mark", "users": ["U_RAF"]}]}}})
+    monkeypatch.setattr(sb, "UrllibTransport", lambda *a, **k: fake)
+    monkeypatch.setattr(cli, "post", lambda m: (_ for _ in ()).throw(AssertionError("webhook used")))
+    monkeypatch.setenv("SLACK_BOT_TOKEN", "test-token")
+    monkeypatch.setenv("SLACK_CHANNEL_ID", "C1")
+    r = runner.invoke(app, ["notify", str(run), "-c", str(cfg_dir), "--state", state])
+    assert r.exit_code == 0, r.stdout
+    sent = {j: i["slack_ts"] for j, i in State(state).seen.items() if i.get("slack_ts")}
+    assert sent and [m for m, _ in fake.calls] == ["chat.postMessage"] * len(sent)
+    r = runner.invoke(app, ["slack", "sync-reactions", "--events", str(tmp_path / "ev"),
+                            "--state", state, "-c", str(cfg_dir)])
+    assert r.exit_code == 0 and f"{len(sent)} decisiones nuevas" in r.stdout
+    r = runner.invoke(app, ["slack", "sync-reactions", "--events", str(tmp_path / "ev"),
+                            "--state", state, "-c", str(cfg_dir)])
+    assert "0 decisiones nuevas" in r.stdout          # polling twice never duplicates a decision

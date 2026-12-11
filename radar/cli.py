@@ -23,6 +23,7 @@ from .ingest import failed_files, ingest_dir
 from .lint import lint_many
 from .models import Job, ScoredJob
 from .notify import build_message, build_review_digest, post
+from .slackbot import redact
 from .score import score_all
 from . import quota
 from . import reposts as repostmod
@@ -142,6 +143,17 @@ def lint(paths: list[Path], config: str = ConfigOpt, state: str = StateOpt) -> N
     raise typer.Exit(1 if bad else 0)
 
 
+def _sender(cfg, st):
+    """How one job's alert reaches Slack. With ``features.slack_bot`` on and SLACK_BOT_TOKEN +
+    SLACK_CHANNEL_ID set, through the bot: one message per job, edited in place at later stages,
+    whose reactions ``radar slack sync-reactions`` reads back. Otherwise the incoming webhook."""
+    if cfg.features.slack_bot and os.environ.get("SLACK_BOT_TOKEN") and os.environ.get("SLACK_CHANNEL_ID"):
+        from .slackbot import SlackClient, UrllibTransport
+        bot = SlackClient(UrllibTransport(), os.environ["SLACK_CHANNEL_ID"])
+        return lambda job_id, msg: bot.post_or_update(job_id, msg["text"], msg.get("blocks"), st)
+    return lambda job_id, msg: post(msg)
+
+
 @app.command()
 def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
            base_url: str = typer.Option("", envvar="RADAR_BRIEF_BASE_URL",
@@ -157,6 +169,7 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
     by_id = {s.job.id: s for s in _scored(run)}
     sent = uncertain = 0
     with State.open(state) as st:
+        send = _sender(cfg, st)
         lints = lint_many(list(briefs.values()), cfg, st.hooks_today()) if briefs else {}
         for job_id, path in briefs.items():
             if st.is_seen(job_id) or job_id not in by_id or st.outbox(job_id) in ("pending", "uncertain"):
@@ -175,11 +188,11 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
             st.outbox_begin(job_id, "notify")
             st.save()                          # the intent is durable before the side effect
             try:
-                post(msg)
+                send(job_id, msg)
                 ok = True
             except Exception as exc:           # network errors: we cannot know if Slack got it
                 ok = False
-                typer.echo(f"UNCERTAIN {job_id}: {exc}")
+                typer.echo(f"UNCERTAIN {job_id}: {redact(exc)}")
             st.outbox_done(job_id, ok)
             quota.record(st, sj, cfg, "brief")    # uncertain posts count too: caps never overflow
             st.mark(job_id, notified=ok, score=sj.score, probability=sj.probability, lane=sj.primary_lane,
@@ -206,11 +219,14 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
                 st.outbox_begin(sj.job.id, "review")
             st.save()
             try:
-                post(msg)
+                if len(group) == 1:
+                    send(group[0].job.id, msg)  # one job: reactable through the bot when it is on
+                else:
+                    post(msg)                   # a digest stays on the webhook: one reaction, several jobs
                 ok = True
             except Exception as exc:
                 ok = False
-                typer.echo(f"UNCERTAIN revisión {', '.join(x.job.id for x in group)}: {exc}")
+                typer.echo(f"UNCERTAIN revisión {', '.join(x.job.id for x in group)}: {redact(exc)}")
             for sj in group:
                 st.outbox_done(sj.job.id, ok)
                 st.mark(sj.job.id, notified=ok, score=sj.score, lane=sj.primary_lane, identity=sj.identity,
