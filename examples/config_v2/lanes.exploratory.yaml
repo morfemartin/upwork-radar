@@ -1,0 +1,13 @@
+lanes:
+  ai_systems:
+    label: "AI automation, agents and business intelligence systems (exploratory)"
+    priority: 0.5
+    terms:
+      ai automation: 4
+      ai agent: 4
+      agents: 2
+      workflow automation: 3
+      internal tool: 3
+      dashboard: 2
+      business intelligence: 3
+      llm: 3
