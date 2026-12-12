@@ -29,7 +29,42 @@ FACTOR_ES = {
     "pay_speed": "Velocidad del cobro",
     "specificity": "Especificidad del brief",
     "lane_priority": "Prioridad de la arista",
+    "capability_fit": "Encaje profesional",
+    "commercial_potential": "Potencial comercial",
+    "client_risk": "Seguridad del cliente",
 }
+
+VERDICT_ES = {"pass": "PASA", "review": "REVISAR", "reject": "DESCARTAR", "unknown": "SIN DATOS"}
+
+
+def intelligence_section(sj: ScoredJob) -> list[str]:
+    """Lines for the v2 'Inteligencia' section; empty when no v2 field is present."""
+    if not any([sj.policy, sj.risk is not None, sj.capability, sj.combo, sj.portfolio_matches,
+                sj.commercial_potential is not None]):
+        return []
+    out = ["## 3b. Inteligencia", ""]
+    if sj.policy:
+        out.append(f"- Veredicto: **{VERDICT_ES[sj.policy.verdict]}** (política v{sj.policy.policy_version}, "
+                   f"modo {sj.policy.lane_mode})")
+        out += [f"  - {r}" for r in sj.policy.reasons[:6]]
+    if sj.capability:
+        cap = sj.capability
+        out.append(f"- Evidencia: **{cap.get('level_es', '?')}** · encaje {cap.get('value', 0):.2f} · "
+                   f"{cap.get('explanation', '')}")
+        if cap.get("level") == "strategic":
+            out.append("  - Capacidad en desarrollo: no presentarla como experiencia probada.")
+    if sj.commercial_potential is not None:
+        out.append(f"- Potencial comercial: {sj.commercial_potential:.2f}")
+    if sj.risk is not None:
+        out.append(f"- Riesgo de cliente: {sj.risk:.2f}" + (f" ({'; '.join(sj.risk_reasons)})" if sj.risk_reasons else ""))
+    if sj.combo:
+        out.append(f"- Equipo sugerido: {' + '.join(sj.combo['members'])} ({sj.combo['level_es']}"
+                   + (f", caso `{sj.combo['id']}`" if sj.combo['id'] != 'ad-hoc' else "") + ")")
+    if sj.portfolio_matches:
+        out.append("- Portafolio citable:")
+        out += [f"  - `{m['id']}` {m['name']} · {m['level_es']} · encaje {m['fit']:.2f}"
+                + ("" if m["uploaded"] else " · no publicado en Upwork") for m in sj.portfolio_matches]
+    return out + [""]
 
 
 def slug(text: str, n: int = 50) -> str:
@@ -105,6 +140,7 @@ def render(sj: ScoredJob, cfg: Config) -> str:
         "| Factor | Valor | Peso | Detalle |", "|---|---|---|---|", rows, "",
         f"Aristas detectadas: {', '.join(f'{h.lane} ({h.strength:.2f})' for h in sj.lanes)} · "
         f"banderas: {', '.join(sj.flags) or 'ninguna'}", "",
+        *intelligence_section(sj),
         "## 4. Quién envía", "",
         f"**{ident.label}** → lo envía **{person.name}**.", "", options, "",
         "## 5. Estrategia", "",

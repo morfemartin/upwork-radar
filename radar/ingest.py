@@ -186,3 +186,52 @@ def ingest_dir(raw_dir: str | Path) -> list[Job]:
         data = json.loads(f.read_text(encoding="utf-8"))
         payloads.extend(data if isinstance(data, list) else [data])
     return ingest_payloads(payloads)
+
+
+# --------------------------------------------------------------------------- provenance
+
+def _search_meta(payload: dict) -> tuple[str | None, str | None]:
+    """Query and sort echoed by the fetch agent, when it saved them with the response."""
+    params = payload.get("params") or payload.get("_meta") or {}
+    if not isinstance(params, dict):
+        params = {}
+    query = params.get("query") or params.get("q") or params.get("title") or payload.get("query")
+    sort = params.get("sort") or params.get("mode") or payload.get("sort")
+    return (clean(query) or None) if query else None, (str(sort) if sort else None)
+
+
+def ingest_sources(raw_dir: str | Path) -> dict[str, list]:
+    """job id -> every search (raw file) that returned it in this run.
+
+    ``search_id`` is the raw file stem (``03_motion_recency.json`` -> ``03_motion_recency``);
+    a job listed under several searches was found by several of them (cross-search duplicate).
+    Detail (`get`) responses are not searches and are ignored.
+    """
+    from datetime import timezone
+
+    from .contracts import Source
+
+    raw_dir = Path(raw_dir)
+    run = raw_dir.parent.name
+    out: dict[str, list[Source]] = {}
+    for f in sorted(raw_dir.glob("*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        fetched = datetime.fromtimestamp(f.stat().st_mtime, tz=timezone.utc)
+        for p in data if isinstance(data, list) else [data]:
+            if not isinstance(p, dict) or "jobs" not in p:
+                continue
+            query, sort = _search_meta(p)
+            for row in p["jobs"]:
+                jid = str(row.get("id"))
+                srcs = out.setdefault(jid, [])
+                if not any(s.search_id == f.stem for s in srcs):
+                    srcs.append(Source(search_id=f.stem, run=run, query=query, sort=sort, fetched_at=fetched))
+    return out
+
+
+def duplicates(sources: dict[str, list]) -> dict[str, list[str]]:
+    """Jobs found by more than one search: job id -> search ids."""
+    return {jid: [s.search_id for s in srcs] for jid, srcs in sources.items() if len(srcs) > 1}

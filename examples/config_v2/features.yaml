@@ -1,0 +1,8 @@
+# Example: every v2 feature on (drafting and sending stay locked off in code).
+policy_verdicts: true
+capability_scoring: true
+client_risk: true
+commercial_potential: true
+exploratory_lanes: true
+team_combos: true
+context_dir: ../knowledge/profiles

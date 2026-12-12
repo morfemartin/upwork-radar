@@ -1,0 +1,5 @@
+{"ok": true, "type": "message", "message": {"ts": "1700000000.000001", "reactions": [
+  {"name": "white_check_mark", "users": ["U_RAF"], "count": 1},
+  {"name": "eyes", "users": ["U_MAR", "U_RAF"], "count": 2},
+  {"name": "tada", "users": ["U_MAR"], "count": 1}
+]}}

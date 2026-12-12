@@ -22,8 +22,11 @@ from .config import load_config
 from .ingest import failed_files, ingest_dir
 from .lint import lint_many
 from .models import Job, ScoredJob
-from .notify import build_message, post
+from .notify import build_message, build_review_digest, post
+from .slackbot import redact
 from .score import score_all
+from . import quota
+from . import reposts as repostmod
 from .state import State
 
 app = typer.Typer(add_completion=False, help="Deterministic Upwork triage and proposal pipeline.")
@@ -85,7 +88,7 @@ def shortlist(run: Path, config: str = ConfigOpt, state: str = StateOpt) -> None
     cfg = load_config(config)
     st = State(state)
     w = cfg.weights
-    candidates = [s for s in score_all(_jobs(run), cfg)
+    candidates = [s for s in score_all(_jobs(run), cfg, history=st.clients)
                   if not st.is_seen(s.job.id) and not s.knockouts and not s.job.has_details
                   and s.score >= w.notify_threshold - w.shortlist_margin]
     candidates.sort(key=lambda s: -s.score)
@@ -99,7 +102,12 @@ def score(run: Path, config: str = ConfigOpt, state: str = StateOpt) -> None:
     """Score and route RUN/jobs.json into RUN/scored.json."""
     cfg = load_config(config)
     st = State(state)
-    scored = [s for s in score_all(_jobs(run), cfg) if not st.is_seen(s.job.id)]
+    scored = [s for s in score_all(_jobs(run), cfg, history=st.clients) if not st.is_seen(s.job.id)]
+    for note in repostmod.dedupe(scored, st, quota._block):   # no second alert for the same need
+        typer.echo(f"REPOST {note}")
+    for note in quota.apply(scored, st, cfg):       # daily / monthly caps, counted from alerts really sent
+        typer.echo(f"TOPE {note}")
+    scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -s.score))
     _dump(run / "scored.json", scored)
     _table(scored)
     typer.echo(f"\n{sum(s.passes for s in scored)} pasan el umbral de {cfg.weights.notify_threshold:g}")
@@ -135,45 +143,114 @@ def lint(paths: list[Path], config: str = ConfigOpt, state: str = StateOpt) -> N
     raise typer.Exit(1 if bad else 0)
 
 
+def _sender(cfg, st):
+    """How one job's alert reaches Slack. With ``features.slack_bot`` on and SLACK_BOT_TOKEN +
+    SLACK_CHANNEL_ID set, through the bot: one message per job, edited in place at later stages,
+    whose reactions ``radar slack sync-reactions`` reads back. Otherwise the incoming webhook."""
+    if cfg.features.slack_bot and os.environ.get("SLACK_BOT_TOKEN") and os.environ.get("SLACK_CHANNEL_ID"):
+        from .slackbot import SlackClient, UrllibTransport
+        bot = SlackClient(UrllibTransport(), os.environ["SLACK_CHANNEL_ID"])
+        return lambda job_id, msg: bot.post_or_update(job_id, msg["text"], msg.get("blocks"), st)
+    return lambda job_id, msg: post(msg)
+
+
 @app.command()
 def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
            base_url: str = typer.Option("", envvar="RADAR_BRIEF_BASE_URL",
                                         help="URL prefix for brief links, e.g. https://github.com/o/r/blob/main"),
            dry_run: bool = typer.Option(False, "--dry-run", help="Print messages instead of posting")) -> None:
-    """Post every brief of RUN to Slack, mark jobs as seen, record hook types."""
+    """Post every brief of RUN to Slack, mark jobs as seen, record hook types.
+
+    Idempotent: each job goes through the outbox (pending -> sent | uncertain) and the
+    state is saved after every message, so a crash or a retry never posts twice.
+    """
     cfg = load_config(config)
-    st = State(state)
     briefs = json.loads((run / "briefs.json").read_text(encoding="utf-8")) if (run / "briefs.json").exists() else {}
     by_id = {s.job.id: s for s in _scored(run)}
-    lints = lint_many(list(briefs.values()), cfg, st.hooks_today()) if briefs else {}
-    sent = 0
-    for job_id, path in briefs.items():
-        if st.is_seen(job_id) or job_id not in by_id:
-            continue
-        sj = by_id[job_id]
-        r = lints[str(path)]
-        fm, _ = read_front_matter(Path(path).read_text(encoding="utf-8"))
-        url = f"{base_url.rstrip('/')}/{path}" if base_url else None
-        drafted = "<!-- FILL:" not in Path(path).read_text(encoding="utf-8")
-        stage = "ready" if drafted else "announce"
-        msg = build_message(sj, cfg, url, r, stage=stage)
-        if dry_run:
-            typer.echo(msg["text"] + "\n---")
-        else:
-            post(msg)
-            st.mark(job_id, notified=True, score=sj.score, probability=sj.probability, lane=sj.primary_lane,
+    sent = uncertain = 0
+    with State.open(state) as st:
+        send = _sender(cfg, st)
+        lints = lint_many(list(briefs.values()), cfg, st.hooks_today()) if briefs else {}
+        for job_id, path in briefs.items():
+            if st.is_seen(job_id) or job_id not in by_id or st.outbox(job_id) in ("pending", "uncertain"):
+                continue
+            sj = by_id[job_id]
+            r = lints[str(path)]
+            body = Path(path).read_text(encoding="utf-8")
+            fm, _ = read_front_matter(body)
+            url = f"{base_url.rstrip('/')}/{path}" if base_url else None
+            drafted = "<!-- FILL:" not in body
+            msg = build_message(sj, cfg, url, r, stage="ready" if drafted else "announce")
+            if dry_run:
+                typer.echo(msg["text"] + "\n---")
+                sent += 1
+                continue
+            st.outbox_begin(job_id, "notify")
+            st.save()                          # the intent is durable before the side effect
+            try:
+                send(job_id, msg)
+                ok = True
+            except Exception as exc:           # network errors: we cannot know if Slack got it
+                ok = False
+                typer.echo(f"UNCERTAIN {job_id}: {redact(exc)}")
+            st.outbox_done(job_id, ok)
+            quota.record(st, sj, cfg, "brief")    # uncertain posts count too: caps never overflow
+            st.mark(job_id, notified=ok, score=sj.score, probability=sj.probability, lane=sj.primary_lane,
                     identity=sj.identity, assignee=sj.assignee, lint_ok=r.ok, brief=str(path), run=str(run),
-                    stage="published" if drafted else "announced")
-            if drafted and fm.get("hook_type"):
+                    stage=("published" if drafted else "announced") if ok else "uncertain")
+            if ok and drafted and fm.get("hook_type"):
                 st.use_hook(fm["hook_type"])
-        sent += 1
-    # jobs scored but not passing are remembered too, so they are not re-scored forever
-    if not dry_run:
-        for s in by_id.values():
-            if not s.passes and not st.is_seen(s.job.id) and s.job.has_details:
-                st.mark(s.job.id, notified=False, score=s.score, knockouts=s.knockouts)
-        st.save()
-    typer.echo(f"{sent} notificaciones {'(dry-run)' if dry_run else 'enviadas'}")
+            st.save()
+            sent += ok
+            uncertain += not ok
+        # review alerts (policy verdicts only): no brief, no draft; a human decides
+        reviews = [s for s in by_id.values() if s.policy is not None and s.policy.verdict == "review"
+                   and not st.is_seen(s.job.id) and st.outbox(s.job.id) not in ("pending", "uncertain")]
+        batch = sorted(reviews, key=lambda s: -s.score)[:cfg.weights.max_review_alerts]
+        # several review items in one run go out as ONE digest message (Slack is not flooded)
+        groups = [batch] if len(batch) >= cfg.weights.review_digest_min else [[x] for x in batch]
+        for group in groups:
+            msg = (build_review_digest(group, cfg) if len(group) > 1
+                   else build_message(group[0], cfg, None, None, stage="review"))
+            if dry_run:
+                typer.echo(msg["text"] + "\n---")
+                continue
+            for sj in group:
+                st.outbox_begin(sj.job.id, "review")
+            st.save()
+            try:
+                if len(group) == 1:
+                    send(group[0].job.id, msg)  # one job: reactable through the bot when it is on
+                else:
+                    post(msg)                   # a digest stays on the webhook: one reaction, several jobs
+                ok = True
+            except Exception as exc:
+                ok = False
+                typer.echo(f"UNCERTAIN revisión {', '.join(x.job.id for x in group)}: {redact(exc)}")
+            for sj in group:
+                st.outbox_done(sj.job.id, ok)
+                st.mark(sj.job.id, notified=ok, score=sj.score, lane=sj.primary_lane, identity=sj.identity,
+                        assignee=sj.assignee, run=str(run), stage="review_alerted" if ok else "uncertain",
+                        verdict="review", policy_version=sj.policy.policy_version,
+                        digest=len(group) > 1)
+                quota.record(st, sj, cfg, "review")
+            st.save()
+            sent += ok
+            uncertain += not ok
+        if not dry_run:
+            for s in by_id.values():        # cross-run repost registry: every job this run scored
+                repostmod.register(st.clients, s.job, run=str(run))
+            repostmod.prune(st.clients)
+            for s in by_id.values():
+                if st.is_seen(s.job.id):
+                    continue
+                if s.passes and s.job.id not in briefs:
+                    st.queue(s.job.id, run=str(run), score=s.score)     # passing, over this run's brief budget
+                elif not s.passes and s.job.has_details:
+                    # jobs scored but not passing are remembered too, so they are not re-scored forever
+                    st.mark(s.job.id, notified=False, score=s.score, knockouts=s.knockouts)
+    typer.echo(f"{sent} notificaciones {'(dry-run)' if dry_run else 'enviadas'}"
+               + (f", {uncertain} inciertas (revisar en Slack antes de reintentar)" if uncertain else ""))
 
 
 @app.command()
@@ -230,6 +307,29 @@ def run(run_dir: Path, config: str = ConfigOpt, state: str = StateOpt) -> None:
     score(run_dir, config, state)
 
 
+@app.command("replay")
+def replay_cmd(inbox: Path = typer.Argument(Path("inbox")), config: str = ConfigOpt,
+               out: Path = typer.Option(None, help="Write the full replay as JSON"),
+               golden: Path = typer.Option(None, help="Compare against a stored replay; exit 1 on any diff"),
+               drift: bool = typer.Option(False, help="Also compare with what each run decided at the time")) -> None:
+    """Re-score every stored run with the clock frozen at the run's own time (--now-from-run)."""
+    from . import replay as rp
+    cfg = load_config(config)
+    result = rp.replay(inbox, cfg)
+    typer.echo(json.dumps(rp.summary(result)))
+    if out:
+        out.write_text(json.dumps(result, sort_keys=True), encoding="utf-8")
+    if drift:
+        d = rp.stored_vs_replay(inbox, cfg)
+        typer.echo(f"drift vs stored decisions: {d['agree']} agree, {d['disagree']} differ")
+    if golden:
+        diffs = rp.diff(json.loads(golden.read_text(encoding="utf-8")), result)
+        for x in diffs[:30]:
+            typer.echo(f"DIFF {x['run']} {x['job']} {x['field']}: {x['a']} -> {x['b']}")
+        typer.echo(f"{len(diffs)} diferencias contra {golden}")
+        raise typer.Exit(1 if diffs else 0)
+
+
 @app.command("outcome")
 def outcome_cmd(job_id: str, result: str = typer.Argument(..., help="|".join(outcome_mod.OUTCOMES)),
                 note: str = "", state: str = StateOpt,
@@ -251,6 +351,10 @@ def report(path: str = typer.Option("state/outcomes.csv", help="Outcomes CSV")) 
         typer.echo(f"{bucket:>7}: enviadas {s['sent']:3}  entrevistas {s['interview']:3}  ganadas {s['won']:3}  "
                    f"predicho {s['predicted']:.0%}  real {s['actual']:.0%}")
 
+
+from .commands import register_all  # noqa: E402  (plugins add their commands to `app`)
+
+register_all(app)
 
 if __name__ == "__main__":
     app()

@@ -1,0 +1,12 @@
+version: "ex-1"
+default: {max_proposals: 50, review_proposals: 20}
+lanes:
+  motion_ui: {min_fixed: 400, review_fixed: 1000, min_rate: 30, review_rate: 45}
+  web: {min_fixed: 400, review_fixed: 800, min_rate: 30, review_rate: 45}
+  techpack: {min_fixed: 150, review_fixed: 300, min_rate: 20}
+  ai_systems: {min_fixed: 1000, min_rate: 40}
+client_min_rating: 3.5
+client_review_rating: 4.5
+max_risk: 0.7
+review_risk: 0.45
+exceptional_fit: 0.9

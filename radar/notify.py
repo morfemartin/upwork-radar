@@ -13,7 +13,8 @@ from .models import ScoredJob
 
 def build_message(sj: ScoredJob, cfg: Config, brief_url: str | None, lint: LintResult | None,
                   stage: str = "ready") -> dict:
-    """stage: 'announce' (job found, proposal coming) or 'ready' (proposal drafted and linted)."""
+    """stage: 'announce' (job found, proposal coming), 'ready' (proposal drafted and linted) or
+    'review' (policy verdict review: a person decides; no brief, nothing is drafted)."""
     person = cfg.profiles.people[sj.assignee]
     ident = next(i for i in cfg.profiles.identities if i.id == sj.identity)
     mention = f"<@{person.slack_id}>" if person.slack_id else f"@{person.name}"
@@ -22,6 +23,10 @@ def build_message(sj: ScoredJob, cfg: Config, brief_url: str | None, lint: LintR
         f"${j.rate_min or '?'}–{j.rate_max or '?'}/h" if (j.rate_min or j.rate_max) else "sin presupuesto")
     if stage == "announce":
         status, who = "📝 propuesta en camino", f"para {person.name}"
+    elif stage == "review":
+        mode = sj.policy.lane_mode if sj.policy else "core"
+        status = "🔍 para revisión" + (" · carril exploratorio" if mode == "exploratory" else "")
+        who = mention
     else:
         status = "✅ propuesta lista para revisar" if lint and lint.ok else "⚠️ propuesta en revisión manual"
         who = mention
@@ -32,6 +37,10 @@ def build_message(sj: ScoredJob, cfg: Config, brief_url: str | None, lint: LintR
         f"gasto cliente ${j.client.total_spent or 0:,.0f} · hire rate {j.client.hire_rate if j.client.hire_rate is not None else '?'}%",
         f"Enviar desde: *{ident.label}* · modo {sj.mode} · análogo `{sj.analog_id}`",
     ]
+    if stage == "review" and sj.policy:
+        lines.append("Por qué revisión: " + "; ".join(r.split(": ", 1)[-1] for r in sj.policy.reasons
+                                                    if r.startswith(("review", "unknown")))[:300])
+        lines.append("Reacciona ✅ seguir · ❌ descartar · 👀 vigilar · 🔍 investigar")
     if sj.warnings:
         lines.append("Alertas: " + "; ".join(sj.warnings))
     if stage != "announce" and lint and not lint.ok:
@@ -39,6 +48,30 @@ def build_message(sj: ScoredJob, cfg: Config, brief_url: str | None, lint: LintR
     if brief_url:
         lines.append(f"<{brief_url}|Abrir el MD de la propuesta>" if stage != "announce"
                      else f"<{brief_url}|Ver el brief>")
+    text = "\n".join(lines)
+    return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}
+
+
+def build_review_digest(items: list[ScoredJob], cfg: Config) -> dict:
+    """One Slack message for several review items: a line each, people tagged once."""
+    tags = []
+    for sj in items:
+        person = cfg.profiles.people[sj.assignee]
+        tag = f"<@{person.slack_id}>" if person.slack_id else f"@{person.name}"
+        if tag not in tags:
+            tags.append(tag)
+    lines = [f"{' '.join(tags)} 🔍 *{len(items)} oportunidades para revisión* (sin ficha ni borrador; decide una persona)"]
+    for n, sj in enumerate(items, 1):
+        j = sj.job
+        budget = f"${j.budget_fixed:,.0f} fijo" if j.budget_fixed else (
+            f"${j.rate_min or '?'}–{j.rate_max or '?'}/h" if (j.rate_min or j.rate_max) else "sin presupuesto")
+        mode = " · exploratorio" if sj.policy and sj.policy.lane_mode == "exploratory" else ""
+        why = "; ".join(r.split(": ", 1)[-1] for r in (sj.policy.reasons if sj.policy else [])
+                        if r.startswith(("review", "unknown")))[:160]
+        ident = next(i for i in cfg.profiles.identities if i.id == sj.identity)
+        lines.append(f"{n}. *{sj.score:.0f}* · {sj.primary_lane}{mode} · {budget} · <{j.url}|{j.title}>\n"
+                     f"    {ident.label} · {why}")
+    lines.append("Responde en hilo con el número: ✅ seguir · ❌ descartar · 👀 vigilar · 🔍 investigar")
     text = "\n".join(lines)
     return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}
 
