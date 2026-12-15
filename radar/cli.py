@@ -17,12 +17,12 @@ from pathlib import Path
 import typer
 
 from . import outcome as outcome_mod
-from .brief import read_front_matter, write_brief
+from .brief import detail_sections, read_front_matter, unfilled, write_brief
 from .config import load_config
 from .ingest import failed_files, ingest_dir
 from .lint import lint_many
 from .models import Job, ScoredJob
-from .notify import build_message, build_review_digest, post
+from .notify import build_detail, build_message, build_review_digest, post
 from .slackbot import redact
 from .score import rank_key, score_all
 from . import quota
@@ -154,6 +154,22 @@ def _sender(cfg, st):
     return lambda job_id, msg: post(msg)
 
 
+def _detail_sender(cfg, st):
+    """The detail goes in the alert's thread through the bot, or as the next webhook message."""
+    if cfg.features.slack_bot and os.environ.get("SLACK_BOT_TOKEN") and os.environ.get("SLACK_CHANNEL_ID"):
+        from .slackbot import SlackClient, UrllibTransport
+        bot = SlackClient(UrllibTransport(), os.environ["SLACK_CHANNEL_ID"])
+
+        def send(job_id, msg):
+            info = st.seen.get(job_id) or {}
+            payload = {"channel": info.get("slack_channel") or bot.channel, **msg}
+            if info.get("slack_ts"):
+                payload["thread_ts"] = info["slack_ts"]
+            bot._call("chat.postMessage", payload)
+        return send
+    return lambda job_id, msg: post(msg)
+
+
 @app.command()
 def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
            base_url: str = typer.Option("", envvar="RADAR_BRIEF_BASE_URL",
@@ -170,6 +186,7 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
     sent = uncertain = 0
     with State.open(state) as st:
         send = _sender(cfg, st)
+        send_detail = _detail_sender(cfg, st)
         lints = lint_many(list(briefs.values()), cfg, st.hooks_today()) if briefs else {}
         for job_id, path in briefs.items():
             if st.is_seen(job_id) or job_id not in by_id or st.outbox(job_id) in ("pending", "uncertain"):
@@ -179,10 +196,20 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
             body = Path(path).read_text(encoding="utf-8")
             fm, _ = read_front_matter(body)
             url = f"{base_url.rstrip('/')}/{path}" if base_url else None
-            drafted = "<!-- FILL:" not in body
+            drafted = not unfilled(body)
             msg = build_message(sj, cfg, url, r, stage="ready" if drafted else "announce")
+            detail = detail_sections(body) if cfg.features.slack_detail else None
+            if detail and drafted and not cfg.features.auto_draft:
+                # drafting is off: a brief whose proposal blocks were filled is not posted in detail
+                typer.echo(f"BLOQUEADO detalle {job_id}: los bloques de la propuesta no están vacíos")
+                detail = None
+            elif cfg.features.slack_detail and not detail:
+                typer.echo(f"SIN DETALLE {job_id}: faltan la traducción o el análisis en el brief")
+            dmsg = build_detail(sj, *detail, brief_url=url) if detail else None
             if dry_run:
                 typer.echo(msg["text"] + "\n---")
+                if dmsg:
+                    typer.echo(dmsg["text"] + f" ({len(dmsg['blocks'])} bloques)\n---")
                 sent += 1
                 continue
             st.outbox_begin(job_id, "notify")
@@ -194,6 +221,13 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
                 ok = False
                 typer.echo(f"UNCERTAIN {job_id}: {redact(exc)}")
             st.outbox_done(job_id, ok)
+            if ok and dmsg:
+                try:
+                    send_detail(job_id, dmsg)
+                    st.mark(job_id, detail_sent=True)
+                except Exception as exc:       # the alert is out; the detail is not retried (no double post)
+                    st.mark(job_id, detail_sent=False)
+                    typer.echo(f"DETALLE NO ENVIADO {job_id}: {redact(exc)}")
             quota.record(st, sj, cfg, "brief")    # uncertain posts count too: caps never overflow
             st.mark(job_id, notified=ok, score=sj.score, probability=sj.probability, lane=sj.primary_lane,
                     identity=sj.identity, assignee=sj.assignee, lint_ok=r.ok, brief=str(path), run=str(run),

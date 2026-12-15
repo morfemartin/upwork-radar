@@ -121,6 +121,19 @@ class UpsideConfig(BaseModel):
     cap: float = 3.0
 
 
+class EngagementConfig(BaseModel):
+    """Who the client is already talking to, and where it wants its freelancer. Every value lowers the
+    score (and with it P(hire) and the expected value); none rejects a job, except a location the client
+    requires that none of our senders is in. Absent from weights.yaml = 2.1.0 behaviour."""
+    interview_points: float = 0.0        # points off per freelancer the client already interviews
+    interview_max_points: float = 0.0    # cap on those points
+    invite_points: float = 0.0           # points off per invite a freelancer answered
+    invite_max_points: float = 0.0       # cap on those points
+    unknown_answer_rate: float = 0.5     # share of invites taken as answered when Upwork hides the unanswered count
+    home_countries: list[str] = Field(default_factory=list)  # where our senders are
+    preferred_elsewhere_points: float = 0.0  # points off when the client prefers other countries (not required)
+
+
 class WeightsConfig(BaseModel):
     weights: dict[str, float]
     bias: float = -3.0                   # logistic intercept
@@ -145,6 +158,7 @@ class WeightsConfig(BaseModel):
     new_client_penalty: float = 0.0      # points off for a client with no history (never a knockout)
     rank_by: str = "score"               # "score" or "expected_value" (P(hire) x pay - Connects)
     upside: UpsideConfig | None = None
+    engagement: EngagementConfig | None = None
 
 
 class Identity(BaseModel):
@@ -242,6 +256,7 @@ class FeaturesConfig(BaseModel):
     team_combos: bool = False            # suggest member combinations for multi-lane jobs
     dynamic_frequency: bool = False      # adapt search cadence to observed yield
     slack_bot: bool = False              # chat.update + reactions; webhook stays as fallback
+    slack_detail: bool = False           # briefs carry the full posting in Spanish + an analysis, posted to Slack
     auto_draft: bool = False             # LOCKED: proposal drafting by agents
     auto_send: bool = False              # LOCKED: proposal submission
     context_dir: str | None = None       # where profile contexts live (relative to config dir)

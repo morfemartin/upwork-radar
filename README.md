@@ -32,6 +32,17 @@ raw MCP responses ─► ingest ─► shortlist ─► score + route ─► bri
   delivered: a similar project or client raises portfolio alignment); `features.proposals_dir` (the
   archive of proposals we sent: the brief cites the most similar ones, `radar proposals import`
   turns them into events for calibration).
+- **Competition in play (2.2)**, optional `weights.engagement`, 2.1 behaviour when absent: points off
+  per freelancer the client already interviews and per invite a freelancer answered (when Upwork hides
+  unanswered invites, a configured share of the invites sent), both capped; the client's preferred
+  freelancer locations (`home_countries` = where our senders are): points off when it prefers other
+  countries, a knockout only when it requires them. Fewer points lower P(hire) and the expected value.
+- **Detail in Slack (2.2)**, `features.slack_detail` (off by default): each brief of a job that passed
+  gets two blocks the run agent fills before `radar notify`: the full posting translated to Spanish
+  (`traduccion_es`) and an analysis (`analisis_es`). Notify posts them in the alert's thread (bot) or as
+  the next message (webhook), split to Slack's limits. They are never proposal text: they do not make a
+  brief "drafted", lint ignores them, and with `auto_draft` off a brief whose proposal blocks were
+  filled is not posted in detail.
 - **Calibrate**: `radar outcome <job> won|lost|...` and `radar report` compare predicted probability
   with real results per score bucket, so the weights can be tuned with evidence.
 

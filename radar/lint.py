@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .brief import EN_END, EN_START, ES_END, ES_START, SRC_END, SRC_START, read_front_matter, section
+from .brief import EN_END, EN_START, ES_END, ES_START, SRC_END, SRC_START, read_front_matter, section, unfilled
 from .config import Config
 
 _SENT = re.compile(r"(?<=[.!?])\s+")
@@ -93,8 +93,8 @@ def similarity(a: str, b: str) -> float:
 def lint_text(text: str, cfg: Config, hooks_used_today: list[str] | None = None) -> LintResult:
     r = LintResult()
     fm, _ = read_front_matter(text)
-    if "<!-- FILL:" in text:
-        left = re.findall(r"<!-- FILL:(\w+) -->", text)
+    left = unfilled(text)
+    if left:
         r.errors.append(f"faltan bloques por llenar: {', '.join(left)}")
     en = section(text, EN_START, EN_END)
     es = section(text, ES_START, ES_END)

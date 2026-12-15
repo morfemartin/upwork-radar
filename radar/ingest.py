@@ -93,8 +93,13 @@ def from_search_row(row: dict) -> Job:
             invites_sent=act.get("invites_sent") or 0,
             hired=act.get("total_hired") or 0,
             offered=act.get("total_offered") or 0,
+            unanswered_invites=_count(act.get("unanswered_invites")),
         ),
     )
+
+
+def _count(value: Any) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 def merge_get(job: Job, detail: dict) -> Job:
@@ -127,6 +132,14 @@ def merge_get(job: Job, detail: dict) -> Job:
         j.activity.invites_sent = ja.get("invitesSent") or 0
         j.activity.hired = ja.get("totalHired") or 0
         j.activity.offered = ja.get("totalOffered") or 0
+        if _count(ja.get("unansweredInvites")) is not None:
+            j.activity.unanswered_invites = _count(ja["unansweredInvites"])
+    if not detail.get("unanswered_invites_unavailable") and _count(detail.get("unanswered_invites")) is not None:
+        j.activity.unanswered_invites = _count(detail["unanswered_invites"])
+    loc = detail.get("preferred_locations") or {}
+    if isinstance(loc, dict):
+        j.preferred_countries = [clean(c) for c in loc.get("countries") or [] if clean(c)]
+        j.location_required = bool(loc.get("location_required")) and bool(j.preferred_countries)
     if detail.get("connects_cost") is not None:
         j.connects_cost = int(detail["connects_cost"])
     j.applied = bool(detail.get("applied", j.applied))

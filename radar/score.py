@@ -65,7 +65,8 @@ def f_client(job: Job, cfg: Config) -> tuple[float, str]:
 
 def f_competition(job: Job, cfg: Config, now: datetime | None) -> tuple[float, str]:
     v, note = proposals_value(job, cfg)
-    v -= min(0.3, 0.1 * job.activity.invited_to_interview)
+    if not (cfg.weights.engagement and cfg.weights.engagement.interview_points):
+        v -= min(0.3, 0.1 * job.activity.invited_to_interview)   # 2.1.0; with engagement, see engagement()
     age = age_hours(job, now)
     if age is not None:
         if age < 6:
@@ -128,6 +129,52 @@ def track_match(job: Job, lanes: list[LaneHit], cfg: Config,
         if v > best:
             best, best_id = v, t.id
     return round(best, 3), best_id
+
+
+def answered_invites(job: Job, cfg: Config) -> tuple[float, bool]:
+    """(invites a freelancer answered, whether that count is known). Upwork often hides unanswered invites:
+    then a configured share of the invites sent is taken as answered."""
+    a = job.activity
+    if a.unanswered_invites is not None:
+        return float(max(0, a.invites_sent - a.unanswered_invites)), True
+    e = cfg.weights.engagement
+    return a.invites_sent * (e.unknown_answer_rate if e else 0.5), False
+
+
+def _in_home(job: Job, cfg: Config) -> bool:
+    e = cfg.weights.engagement
+    home = {cfg.countries.normalize(c) for c in (e.home_countries if e else [])}
+    return any(cfg.countries.normalize(c) in home for c in job.preferred_countries)
+
+
+def engagement(job: Job, cfg: Config) -> tuple[float, list[str], list[str]]:
+    """(points off, warnings, knockouts) from who the client already talks to and where it wants its
+    freelancer. Without ``weights.engagement`` nothing changes (2.1.0)."""
+    e = cfg.weights.engagement
+    if e is None:
+        return 0.0, [], []
+    pts, warn, ko = 0.0, [], []
+    n = job.activity.invited_to_interview
+    if n and e.interview_points:
+        p = min(e.interview_max_points or float("inf"), e.interview_points * n)
+        pts += p
+        warn.append(f"ya entrevista a {n} (−{p:g} pts)")
+    sent = job.activity.invites_sent
+    if sent and e.invite_points:
+        answered, known = answered_invites(job, cfg)
+        p = round(min(e.invite_max_points or float("inf"), e.invite_points * answered), 1)
+        pts += p
+        how = (f"respondieron {answered:g}" if known
+               else f"Upwork no dice cuántas respondieron; se asume {e.unknown_answer_rate:.0%}")
+        warn.append(f"invitó a {sent} freelancers ({how}, −{p:g} pts)")
+    if job.preferred_countries and e.home_countries and not _in_home(job, cfg):
+        where = ", ".join(job.preferred_countries[:3])
+        if job.location_required:
+            ko.append(f"solo acepta freelancers de {where}")
+        elif e.preferred_elsewhere_points:
+            pts += e.preferred_elsewhere_points
+            warn.append(f"prefiere freelancers de {where} (−{e.preferred_elsewhere_points:g} pts)")
+    return pts, warn, ko
 
 
 def f_combo(lanes: list[LaneHit]) -> tuple[float, str]:
@@ -366,6 +413,14 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
         base -= cfg.weights.new_client_penalty   # no history lowers the odds; it never rejects
         warn = [w_ if w_ != "cliente nuevo, sin historial" else
                 f"cliente nuevo, sin historial (−{cfg.weights.new_client_penalty:g} pts)" for w_ in warn]
+
+    eng_pts, eng_warn, eng_ko = engagement(job, cfg)
+    if cfg.weights.engagement:
+        base -= eng_pts                  # competition already in play lowers the odds; never a rejection
+        if cfg.weights.engagement and cfg.weights.engagement.interview_points:
+            warn = [w_ for w_ in warn if not w_.startswith("ya entrevista a ")]
+        warn += eng_warn
+        ko += eng_ko
 
     sj = ScoredJob(job=job, knockouts=ko, warnings=warn, lanes=lanes, flags=fl, factors=factors,
                    expected_pay=pay, analog_id=analog_id,
