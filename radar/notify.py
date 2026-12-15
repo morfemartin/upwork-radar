@@ -52,6 +52,46 @@ def build_message(sj: ScoredJob, cfg: Config, brief_url: str | None, lint: LintR
     return {"text": text, "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]}
 
 
+SLACK_SECTION_MAX = 2900                 # Slack refuses section text over 3000 characters
+SLACK_MAX_BLOCKS = 48                    # and messages over 50 blocks
+
+
+def _chunks(text: str, size: int = SLACK_SECTION_MAX) -> list[str]:
+    """Split on paragraph, then line, then hard boundaries so no chunk exceeds ``size``."""
+    out, cur = [], ""
+    for para in text.split("\n"):
+        while len(para) > size:
+            if cur:
+                out.append(cur)
+                cur = ""
+            out.append(para[:size])
+            para = para[size:]
+        if len(cur) + len(para) + 1 > size:
+            out.append(cur)
+            cur = para
+        else:
+            cur = f"{cur}\n{para}" if cur else para
+    if cur:
+        out.append(cur)
+    return [c for c in out if c.strip()]
+
+
+def build_detail(sj: ScoredJob, translation: str, analysis: str, brief_url: str | None = None) -> dict:
+    """The full posting in Spanish and its analysis, for a brief that passed the filter. Goes in the
+    alert's thread with the bot, or as the next message with the webhook."""
+    blocks: list[dict] = [{"type": "header", "text": {"type": "plain_text", "text": "Publicación completa en español"}}]
+    blocks += [{"type": "section", "text": {"type": "mrkdwn", "text": c}} for c in _chunks(translation)]
+    blocks += [{"type": "divider"},
+               {"type": "header", "text": {"type": "plain_text", "text": "Análisis"}}]
+    blocks += [{"type": "section", "text": {"type": "mrkdwn", "text": c}} for c in _chunks(analysis)]
+    if len(blocks) > SLACK_MAX_BLOCKS:
+        blocks = blocks[:SLACK_MAX_BLOCKS - 1]
+        more = f"<{brief_url}|el brief>" if brief_url else "el brief"
+        blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": f"Texto recortado: completo en {more}."}]})
+    title = sj.job.title[:150]
+    return {"text": f"Detalle en español · {title}", "blocks": blocks}
+
+
 def build_review_digest(items: list[ScoredJob], cfg: Config) -> dict:
     """One Slack message for several review items: a line each, people tagged once."""
     tags = []

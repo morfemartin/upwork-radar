@@ -256,6 +256,7 @@ class FeaturesConfig(BaseModel):
     team_combos: bool = False            # suggest member combinations for multi-lane jobs
     dynamic_frequency: bool = False      # adapt search cadence to observed yield
     slack_bot: bool = False              # chat.update + reactions; webhook stays as fallback
+    slack_detail: bool = False           # briefs carry the full posting in Spanish + an analysis, posted to Slack
     auto_draft: bool = False             # LOCKED: proposal drafting by agents
     auto_send: bool = False              # LOCKED: proposal submission
     context_dir: str | None = None       # where profile contexts live (relative to config dir)
