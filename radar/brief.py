@@ -67,6 +67,24 @@ def intelligence_section(sj: ScoredJob) -> list[str]:
     return out + [""]
 
 
+def references_section(sj: ScoredJob, cfg: Config) -> list[str]:
+    """The most similar proposals we already sent (won and interviewed first). Empty without archive."""
+    from . import references
+    refs = references.similar(sj.job.text, sj.primary_lane, references.load(references.archive_dir(cfg)))
+    if not refs:
+        return []
+    out = ["## 5b. Propuestas de referencia (nuestro archivo)", ""]
+    for r in refs:
+        out.append(f"- **{r.get('outcome', 'sent')}** · {r.get('title', '?')} · {r.get('lane', '?')} · "
+                   f"{r.get('identity', '?')} · {r.get('submitted', '?')} · similitud {r['similarity']:.2f}")
+        first = " ".join(r.get("body", "").split())[:220]
+        if first:
+            out.append(f"  > {first}…")
+        out.append(f"  `{Path(r['path']).name}`")
+    out += ["", "Partir de lo que funcionó (ganadas/entrevistas); no copiar: el cliente es otro.", ""]
+    return out
+
+
 def slug(text: str, n: int = 50) -> str:
     s = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
     return s[:n].rstrip("-") or "job"
@@ -149,6 +167,7 @@ def render(sj: ScoredJob, cfg: Config) -> str:
         f"- Análogo sugerido: **{sj.analog_id}**" + (f": {analog.name}. Frase base: _{analog.phrase_en}_" if analog else ""),
         "", FILL.format(name="estrategia_es"),
         "En español: qué quiere realmente, por qué somos los adecuados, diagnóstico, recomendación, fases con tiempo y precio, pregunta activadora.", "",
+        *references_section(sj, cfg),
         "## 6. Borrador en español", "", ES_START, FILL.format(name="borrador_es"), ES_END, "",
         "## 7. Propuesta en inglés (lista para pegar)", "", EN_START, FILL.format(name="propuesta_en"), EN_END, "",
     ]

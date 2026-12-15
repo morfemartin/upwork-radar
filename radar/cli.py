@@ -24,7 +24,7 @@ from .lint import lint_many
 from .models import Job, ScoredJob
 from .notify import build_message, build_review_digest, post
 from .slackbot import redact
-from .score import score_all
+from .score import rank_key, score_all
 from . import quota
 from . import reposts as repostmod
 from .state import State
@@ -91,7 +91,7 @@ def shortlist(run: Path, config: str = ConfigOpt, state: str = StateOpt) -> None
     candidates = [s for s in score_all(_jobs(run), cfg, history=st.clients)
                   if not st.is_seen(s.job.id) and not s.knockouts and not s.job.has_details
                   and s.score >= w.notify_threshold - w.shortlist_margin]
-    candidates.sort(key=lambda s: -s.score)
+    candidates.sort(key=lambda s: -rank_key(s, cfg))
     ids = [s.job.id for s in candidates[:w.shortlist_limit]]
     (run / "shortlist.json").write_text(json.dumps(ids, indent=2), encoding="utf-8")
     typer.echo(json.dumps(ids))
@@ -107,7 +107,7 @@ def score(run: Path, config: str = ConfigOpt, state: str = StateOpt) -> None:
         typer.echo(f"REPOST {note}")
     for note in quota.apply(scored, st, cfg):       # daily / monthly caps, counted from alerts really sent
         typer.echo(f"TOPE {note}")
-    scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -s.score))
+    scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -rank_key(s, cfg)))
     _dump(run / "scored.json", scored)
     _table(scored)
     typer.echo(f"\n{sum(s.passes for s in scored)} pasan el umbral de {cfg.weights.notify_threshold:g}")
@@ -119,7 +119,7 @@ def brief(run: Path, out: Path = typer.Option(Path("proposals"), help="Proposals
     """Write a Markdown brief for every passing job; print the paths."""
     cfg = load_config(config)
     paths = {}
-    best = sorted((s for s in _scored(run) if s.passes), key=lambda s: -s.score)
+    best = sorted((s for s in _scored(run) if s.passes), key=lambda s: -rank_key(s, cfg))
     for s in best[:cfg.weights.max_briefs]:
         paths[s.job.id] = str(write_brief(s, cfg, out))
     (run / "briefs.json").write_text(json.dumps(paths, indent=2), encoding="utf-8")
@@ -206,7 +206,7 @@ def notify(run: Path, config: str = ConfigOpt, state: str = StateOpt,
         # review alerts (policy verdicts only): no brief, no draft; a human decides
         reviews = [s for s in by_id.values() if s.policy is not None and s.policy.verdict == "review"
                    and not st.is_seen(s.job.id) and st.outbox(s.job.id) not in ("pending", "uncertain")]
-        batch = sorted(reviews, key=lambda s: -s.score)[:cfg.weights.max_review_alerts]
+        batch = sorted(reviews, key=lambda s: -rank_key(s, cfg))[:cfg.weights.max_review_alerts]
         # several review items in one run go out as ONE digest message (Slack is not flooded)
         groups = [batch] if len(batch) >= cfg.weights.review_digest_min else [[x] for x in batch]
         for group in groups:

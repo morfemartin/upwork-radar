@@ -77,7 +77,7 @@ def _block(sj: ScoredJob, reason: str) -> None:
 
 
 def apply(scored: list[ScoredJob], st: State, cfg: Config, now: datetime | None = None) -> list[str]:
-    """Demote, best score first, every alert that would exceed a daily or monthly cap."""
+    """Demote, best first (rank_key), every alert that would exceed a daily or monthly cap."""
     day = _day(now)
     month = day[:7]
     daily = exploratory_limits(cfg)
@@ -85,7 +85,8 @@ def apply(scored: list[ScoredJob], st: State, cfg: Config, now: datetime | None 
     taken_month: dict[str, int] = {}
     review_left = cfg.weights.max_review_per_day - used(st, None, day=day, kind="review")
     notes: list[str] = []
-    for sj in sorted(scored, key=lambda s: -s.score):
+    from .score import rank_key
+    for sj in sorted(scored, key=lambda s: -rank_key(s, cfg)):
         lane = sj.primary_lane
         if not lane or not _alertable(sj) or st.is_seen(sj.job.id):
             continue

@@ -49,7 +49,8 @@ def proposals_value(job: Job, cfg: Config) -> tuple[float, str]:
 def f_client(job: Job, cfg: Config) -> tuple[float, str]:
     c = job.client
     tier = cfg.countries.tier(c.country)
-    parts = [0.35 * tier / 3]
+    country = cfg.countries.value(c.country)
+    parts = [cfg.weights.country_weight * country]
     parts.append(0.15 if c.payment_verified else 0.0)
     parts.append(0.20 * (min(c.hire_rate, 100) / 100 if c.hire_rate is not None else 0.4))
     spent = c.total_spent or 0
@@ -57,8 +58,9 @@ def f_client(job: Job, cfg: Config) -> tuple[float, str]:
     if c.rating is not None and (c.total_reviews or 0) > 0:
         parts.append(0.10 * max(0.0, min(1.0, (c.rating - 4.0))))
         parts.append(0.05)
-    note = f"{c.country or '?'} (tier {tier}), gasto ${spent:,.0f}, hire rate {c.hire_rate if c.hire_rate is not None else '?'}%"
-    return round(sum(parts), 3), note
+    label = f"tier {tier}" if not cfg.countries.values else f"país {country:.2f}"
+    note = f"{c.country or '?'} ({label}), gasto ${spent:,.0f}, hire rate {c.hire_rate if c.hire_rate is not None else '?'}%"
+    return round(min(1.0, sum(parts)), 3), note
 
 
 def f_competition(job: Job, cfg: Config, now: datetime | None) -> tuple[float, str]:
@@ -94,6 +96,37 @@ def best_analog(job: Job, lanes: list[LaneHit], cfg: Config,
             v *= cfg.portfolio.not_uploaded_factor
         if v > best:
             best, best_id = v, item.id
+    tv, _ = track_match(job, lanes, cfg, identity)
+    return round(max(best, tv), 3), best_id
+
+
+def track_match(job: Job, lanes: list[LaneHit], cfg: Config,
+                identity: str | None = None) -> tuple[float, str | None]:
+    """Affinity with work we actually delivered (track_record.yaml): same line, similar project tags,
+    a client from the same industry or country. Feeds portfolio_fit; the citable analog stays a
+    portfolio piece."""
+    tr = cfg.track_record
+    if not tr.items:
+        return 0.0, None
+    text = job.text.lower()
+    lane_strength = {h.lane: h.strength for h in lanes}
+    country = cfg.countries.normalize(job.client.country)
+    best, best_id = 0.0, None
+    for t in tr.items:
+        if identity and t.identities and identity not in t.identities:
+            continue
+        lane_part = max((lane_strength.get(l, 0.0) for l in t.lanes), default=0.0)
+        if lane_part == 0:
+            continue                     # a past client only counts for work in the same line
+        v = 0.5 * lane_part + 0.5 * min(1.0, len(matched(t.tags, text)) / 3)
+        v *= tr.outcome_factor.get(t.outcome, 0.7)
+        if t.industry and matched(t.industry, text):
+            v += tr.industry_bonus       # a client like one we already served
+        if t.country and country and cfg.countries.normalize(t.country) == country:
+            v += tr.country_bonus
+        v = min(1.0, v)
+        if v > best:
+            best, best_id = v, t.id
     return round(best, 3), best_id
 
 
@@ -103,14 +136,36 @@ def f_combo(lanes: list[LaneHit]) -> tuple[float, str]:
     return v, f"{n} arista(s): {', '.join(h.lane for h in lanes)}" if lanes else "ninguna arista"
 
 
+def upside(job: Job, cfg: Config) -> tuple[float, list[str]]:
+    """Multiplier on the posted pay for engagements likely to grow (ongoing work, long fixed projects,
+    clients who spend a lot), capped. 1.0 when weights.upside is not configured."""
+    u = cfg.weights.upside
+    if u is None:
+        return 1.0, []
+    mult, why = 1.0, []
+    terms = matched(u.terms, job.text.lower())
+    if terms:
+        mult *= u.terms_multiplier
+        why.append(terms[0])
+    if job.job_type == "fixed" and (job.duration or "") in u.long_durations:
+        mult *= u.long_multiplier
+        why.append(job.duration)
+    if (job.client.total_spent or 0) >= u.big_spender_usd:
+        mult *= u.big_spender_multiplier
+        why.append(f"cliente gastó ${job.client.total_spent:,.0f}")
+    return min(u.cap, mult), why
+
+
 def expected_pay(job: Job, cfg: Config) -> float | None:
     if job.budget_fixed and job.budget_fixed > 1:
-        return job.budget_fixed
-    rate = job.rate_max or job.rate_min
-    if rate:
+        base = job.budget_fixed
+    elif job.rate_max or job.rate_min:
+        rate = job.rate_max or job.rate_min
         hours = cfg.weights.duration_hours.get(job.duration or "", cfg.weights.duration_hours.get("default", 30))
-        return rate * hours
-    return None
+        base = rate * hours
+    else:
+        return None
+    return base * upside(job, cfg)[0]
 
 
 def f_pay_size(job: Job, cfg: Config) -> tuple[float, str, float | None]:
@@ -119,7 +174,25 @@ def f_pay_size(job: Job, cfg: Config) -> tuple[float, str, float | None]:
         return 0.3, "presupuesto no indicado", None
     ref = cfg.weights.pay_reference
     v = max(0.0, min(1.0, math.log10(max(pay, 1)) / math.log10(ref)))
-    return round(v, 3), f"pago esperado ~${pay:,.0f}", pay
+    mult, why = upside(job, cfg)
+    note = f"pago esperado ~${pay:,.0f}"
+    if mult > 1:
+        note += f" (potencial ×{mult:.1f}: {', '.join(why)})"
+    return round(v, 3), note, pay
+
+
+def is_new_client(job: Job) -> bool:
+    return not job.client.jobs_posted or job.client.jobs_posted <= 1
+
+
+def rank_key(sj: ScoredJob, cfg: Config) -> float:
+    """Sort value, larger first. With rank_by=expected_value: P(hire) x pay - Connects; jobs with no
+    stated pay are valued at the lane's typical pay (weights.pay_reference / 3) so they are not buried."""
+    if cfg.weights.rank_by != "expected_value":
+        return sj.score
+    if sj.expected_value is not None:
+        return sj.expected_value
+    return (sj.probability or 0) * cfg.weights.pay_reference / 3
 
 
 def f_pay_speed(job: Job, cfg: Config) -> tuple[float, str]:
@@ -232,6 +305,7 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
     ctxs = capmod.load_contexts(cfg)
 
     fit, analog_id = best_analog(job, lanes, cfg)
+    track_v, track_id = track_match(job, lanes, cfg)
     if job.activity.proposals is not None and job.activity.proposals >= cfg.weights.crowded_proposals \
             and fit < cfg.weights.crowded_min_fit:
         ko.append(f"{job.activity.proposals} propuestas y el encaje no es casi perfecto")
@@ -247,7 +321,8 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
     factors = [
         Factor(name="client", value=v_client, weight=w["client"], note=n_client),
         Factor(name="competition", value=v_comp, weight=w["competition"], note=n_comp),
-        Factor(name="portfolio_fit", value=fit, weight=w["portfolio_fit"], note=f"análogo: {analog_id}"),
+        Factor(name="portfolio_fit", value=fit, weight=w["portfolio_fit"],
+               note=f"análogo: {analog_id}" + (f" · historial: {track_id} ({track_v:.2f})" if track_id else "")),
         Factor(name="skill_combo", value=v_combo, weight=w["skill_combo"], note=n_combo),
         Factor(name="pay_size", value=v_size, weight=w["pay_size"], note=n_size),
         Factor(name="pay_speed", value=v_speed, weight=w["pay_speed"], note=n_speed),
@@ -287,6 +362,10 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
         base -= 8                        # a tool we don't use lowers the odds, it doesn't kill them
     if matched(cfg.lanes.deferred_start, job.text.lower()):
         base -= 10                       # no start date: the hire is weeks away, if ever
+    if cfg.weights.new_client_penalty and is_new_client(job):
+        base -= cfg.weights.new_client_penalty   # no history lowers the odds; it never rejects
+        warn = [w_ if w_ != "cliente nuevo, sin historial" else
+                f"cliente nuevo, sin historial (−{cfg.weights.new_client_penalty:g} pts)" for w_ in warn]
 
     sj = ScoredJob(job=job, knockouts=ko, warnings=warn, lanes=lanes, flags=fl, factors=factors,
                    expected_pay=pay, analog_id=analog_id,
@@ -328,6 +407,17 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
         if feat.team_combos:
             sj.combo = capmod.suggest_combo(lanes, ctxs)
 
+    restricted_review = False
+    if cfg.countries.is_restricted(job.client.country):
+        # practically discarded, unless the job is a near-perfect match
+        best_fit = max(fit, team_fit["value"] if team_fit else 0.0)
+        where = cfg.countries.normalize(job.client.country)
+        if best_fit >= cfg.policy.exceptional_fit and sj.score >= cfg.countries.restricted_min_score:
+            restricted_review = True
+            sj.warnings.append(f"cliente de {where}: solo por encaje excepcional ({best_fit:.2f})")
+        else:
+            sj.knockouts.append(f"país restringido ({where}): solo con un trabajo excepcional")
+
     legacy = (not sj.knockouts and sj.score >= cfg.weights.notify_threshold
               and (job.has_details or not cfg.weights.require_details))
     if feat.policy_verdicts:
@@ -336,6 +426,9 @@ def score_job(job: Job, cfg: Config, now: datetime | None = None,
         cap = team_fit or sj.capability
         cap_value = cap["value"] if cap else None
         sj.policy = decide(sj, cfg, cap_value, exploratory)
+        if restricted_review and sj.policy.verdict == "pass":
+            sj.policy.verdict = "review"
+            sj.policy.reasons.append("review: país restringido con encaje excepcional")
         sj.passes = sj.policy.verdict == "pass"
     else:
         sj.passes = legacy
@@ -357,5 +450,5 @@ def score_all(jobs: list[Job], cfg: Config, now: datetime | None = None,
         limits = [l.max_alerts_per_day for c in (ctxs.profiles.values() if ctxs else [])
                   for l in c.positioning if l.exploratory and l.max_alerts_per_day is not None]
         cap_exploratory(scored, min(limits) if limits else None)
-    scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -s.score))
+    scored.sort(key=lambda s: (not s.passes, bool(s.knockouts), -rank_key(s, cfg)))
     return scored
