@@ -24,6 +24,14 @@ raw MCP responses ─► ingest ─► shortlist ─► score + route ─► bri
 - **Lint**: proposal rules checked mechanically: hook first and no self-introduction in the first
   sentence, exactly one question at the end, word limits per mode, priced phases in full mode,
   analog must be a real portfolio id, banned phrases, unfilled placeholders.
+- **Startup mode (2.1)**, all optional in config, v1 behaviour when absent:
+  country `values` (0–1 purchasing power) and `restricted` countries that only go on with an
+  exceptional fit; `new_client_penalty` (points off, never a knockout); `upside` (ongoing work,
+  long fixed projects and big-spending clients multiply the expected pay); `rank_by: expected_value`
+  (P(hire) × pay − Connects orders shortlist, briefs, reviews and caps); `track_record.yaml` (work we
+  delivered: a similar project or client raises portfolio alignment); `features.proposals_dir` (the
+  archive of proposals we sent: the brief cites the most similar ones, `radar proposals import`
+  turns them into events for calibration).
 - **Calibrate**: `radar outcome <job> won|lost|...` and `radar report` compare predicted probability
   with real results per score bucket, so the weights can be tuned with evidence.
 
@@ -39,7 +47,8 @@ pytest
 ## Use
 
 All configuration lives in a directory of YAML files (see [`examples/config`](examples/config)):
-`lanes`, `countries`, `weights`, `profiles`, `portfolio`, `rules`, `searches`.
+`lanes`, `countries`, `weights`, `profiles`, `portfolio`, `rules`, `searches`, and optionally
+`features`, `policy`, `track_record`.
 
 ```bash
 export RADAR_CONFIG=config RADAR_STATE=state/seen.json

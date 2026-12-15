@@ -89,7 +89,10 @@ def test_archive_is_reversible_exactly(tmp_path):
 
 
 def test_archive_cli_dry_run_and_events(tmp_path):
-    p = _state(tmp_path)
+    # the CLI archives against the real clock: keep "b" one day old whatever today is
+    from datetime import timedelta
+    seen = {**SEEN, "b": {**SEEN["b"], "first_seen": (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()}}
+    p = _state(tmp_path, seen)
     r = runner.invoke(app, ["archive", "--state", str(p), "--older-than-days", "3", "--dry-run"])
     assert r.exit_code == 0 and "1 fichas se archivarían" in r.stdout
     assert json.loads(p.read_text())["seen"]["a"]["stage"] == "announced"

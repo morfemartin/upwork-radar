@@ -12,6 +12,7 @@ A config directory holds:
 Optional (v2, every feature off when absent):
   features.yaml   feature flags; drafting and sending are hard-locked off
   policy.yaml     pass/review/reject policy per lane, versioned
+  track_record.yaml  (optional) projects we delivered: affinity with similar jobs and clients
   context dir     knowledge/profiles/*.yaml: the four-dimension professional model
 """
 
@@ -63,9 +64,16 @@ class RolesConfig(BaseModel):
 
 
 class CountriesConfig(BaseModel):
-    tiers: dict[int, list[str]]
-    banned: list[str]
+    """Client country. ``tiers`` (0-3) is the v1 scale; ``values`` (0-1 per group of countries) replaces it
+    where given, so the team can rank purchasing power finely. ``restricted`` countries only go on when
+    the job is exceptional (see score.restricted_country)."""
+    tiers: dict[int, list[str]] = Field(default_factory=dict)
+    banned: list[str] = Field(default_factory=list)
     aliases: dict[str, str] = Field(default_factory=dict)
+    values: dict[float, list[str]] = Field(default_factory=dict)
+    default_value: float | None = None   # unlisted or unknown country when ``values`` is used
+    restricted: list[str] = Field(default_factory=list)
+    restricted_min_score: float = 75.0   # with exceptional fit, a restricted country goes to review
 
     def normalize(self, country: str | None) -> str | None:
         if not country:
@@ -82,10 +90,35 @@ class CountriesConfig(BaseModel):
     def is_banned(self, country: str | None) -> bool:
         return self.normalize(country) in self.banned
 
+    def is_restricted(self, country: str | None) -> bool:
+        return self.normalize(country) in self.restricted
+
+    def value(self, country: str | None) -> float:
+        """0-1 purchasing-power value of the client's country."""
+        if not self.values:
+            return self.tier(country) / 3
+        c = self.normalize(country)
+        for v, names in self.values.items():
+            if c is not None and c in names:
+                return float(v)
+        return self.default_value if self.default_value is not None else 0.0
+
 
 class Bucket(BaseModel):
     max: float | None                    # upper bound (exclusive); None = open
     value: float
+
+
+class UpsideConfig(BaseModel):
+    """Earning potential beyond the posted budget: a $20/h or $500 job from a client who keeps hiring
+    can be worth far more. Multiplies the expected pay (capped)."""
+    terms: list[str] = Field(default_factory=list)        # 'ongoing', 'long-term', 'retainer', ...
+    terms_multiplier: float = 1.5
+    long_durations: list[str] = Field(default_factory=list)   # duration labels that signal a long engagement
+    long_multiplier: float = 1.5                          # fixed-price jobs only (hourly already counts hours)
+    big_spender_usd: float = 10000.0
+    big_spender_multiplier: float = 1.3
+    cap: float = 3.0
 
 
 class WeightsConfig(BaseModel):
@@ -108,6 +141,10 @@ class WeightsConfig(BaseModel):
     max_review_per_day: int = 12         # max review items per UTC day, counted from the alert ledger
     review_digest_min: int = 2           # from this many review items in one run: one digest message
     shortlist_margin: float = 15.0       # points below threshold still worth a `get`
+    country_weight: float = 0.35         # share of the client factor that is the country
+    new_client_penalty: float = 0.0      # points off for a client with no history (never a knockout)
+    rank_by: str = "score"               # "score" or "expected_value" (P(hire) x pay - Connects)
+    upside: UpsideConfig | None = None
 
 
 class Identity(BaseModel):
@@ -156,6 +193,26 @@ class PortfolioItem(BaseModel):
     identities: list[str] = Field(default_factory=list)  # empty = any identity may cite it
 
 
+class TrackItem(BaseModel):
+    """A project we actually delivered (or a client who interviewed us): a job that looks like it, or a
+    client that looks like theirs, is likelier to hire us."""
+    id: str
+    lanes: list[str]
+    tags: list[str] = Field(default_factory=list)
+    industry: list[str] = Field(default_factory=list)   # terms that name the client's industry
+    country: str | None = None
+    outcome: str = "won"                                # won | rehired | interview
+    identities: list[str] = Field(default_factory=list)
+
+
+class TrackRecordConfig(BaseModel):
+    items: list[TrackItem] = Field(default_factory=list)
+    outcome_factor: dict[str, float] = Field(default_factory=lambda: {"rehired": 1.0, "won": 0.95,
+                                                                       "interview": 0.8})
+    industry_bonus: float = 0.15
+    country_bonus: float = 0.05
+
+
 class PortfolioConfig(BaseModel):
     items: list[PortfolioItem]
     not_uploaded_factor: float = 0.75
@@ -188,6 +245,7 @@ class FeaturesConfig(BaseModel):
     auto_draft: bool = False             # LOCKED: proposal drafting by agents
     auto_send: bool = False              # LOCKED: proposal submission
     context_dir: str | None = None       # where profile contexts live (relative to config dir)
+    proposals_dir: str | None = None     # archive of proposals we sent (references + learning)
 
     def model_post_init(self, __context) -> None:
         for name in LOCKED_OFF:
@@ -245,6 +303,7 @@ class Config(BaseModel):
     searches: dict = Field(default_factory=dict)
     features: FeaturesConfig = Field(default_factory=FeaturesConfig)
     policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    track_record: TrackRecordConfig = Field(default_factory=TrackRecordConfig)
     root: Path | None = None
 
 
@@ -260,7 +319,7 @@ def load_config(root: str | Path) -> Config:
     if missing:
         raise FileNotFoundError(f"config dir {root} is missing: {', '.join(m + '.yaml' for m in missing)}")
     data = {n: _load(root / f"{n}.yaml") for n in required}
-    optional = {n: _load(root / f"{n}.yaml") for n in ("searches", "features", "policy")
+    optional = {n: _load(root / f"{n}.yaml") for n in ("searches", "features", "policy", "track_record")
                 if (root / f"{n}.yaml").exists()}
     cfg = Config(**data, **optional, root=root)
     _apply_strategies(cfg, root / "strategy")
@@ -317,6 +376,10 @@ def _cross_check(cfg: Config) -> None:
             raise ValueError(f"deliverable {term!r} -> unknown lane {lane!r}")
     if cfg.profiles.default_assignee not in cfg.profiles.people:
         raise ValueError("default_assignee not in people")
+    for t in cfg.track_record.items:
+        bad = set(t.lanes) - lanes
+        if bad:
+            raise ValueError(f"track_record item {t.id} uses unknown lanes {sorted(bad)}")
     ids = [i.id for i in cfg.portfolio.items]
     if len(ids) != len(set(ids)):
         raise ValueError("duplicate portfolio ids")
