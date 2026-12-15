@@ -32,6 +32,11 @@ raw MCP responses ─► ingest ─► shortlist ─► score + route ─► bri
   delivered: a similar project or client raises portfolio alignment); `features.proposals_dir` (the
   archive of proposals we sent: the brief cites the most similar ones, `radar proposals import`
   turns them into events for calibration).
+- **Competition in play (2.2)**, optional `weights.engagement`, 2.1 behaviour when absent: points off
+  per freelancer the client already interviews and per invite a freelancer answered (when Upwork hides
+  unanswered invites, a configured share of the invites sent), both capped; the client's preferred
+  freelancer locations (`home_countries` = where our senders are): points off when it prefers other
+  countries, a knockout only when it requires them. Fewer points lower P(hire) and the expected value.
 - **Calibrate**: `radar outcome <job> won|lost|...` and `radar report` compare predicted probability
   with real results per score bucket, so the weights can be tuned with evidence.
 

@@ -27,6 +27,7 @@ class Activity(BaseModel):
     proposals_tier: str | None = None    # "Fewer than 5", "5 to 10", ... when it does not
     invited_to_interview: int = 0
     invites_sent: int = 0
+    unanswered_invites: int | None = None  # None when Upwork does not expose it
     hired: int = 0
     offered: int = 0
 
@@ -49,6 +50,8 @@ class Job(BaseModel):
     applied: bool = False
     screening_questions: list[str] = Field(default_factory=list)
     client: Client = Field(default_factory=Client)
+    preferred_countries: list[str] = Field(default_factory=list)  # freelancer locations the client prefers
+    location_required: bool = False      # True when only those locations may apply
     activity: Activity = Field(default_factory=Activity)
     has_details: bool = False            # True once a `get` response was merged in
 
